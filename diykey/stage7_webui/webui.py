@@ -65,6 +65,9 @@ CSRF_MAX = 256
 CSRF_TOKENS = OrderedDict()
 CSRF_LOCK = threading.Lock()
 TOKEN_FILE = "webui-token"
+# The live feed is a tail, not a log view; counters and stage averages still use
+# the whole counter window inside activity.read.
+ACTIVITY_FEED_LIMIT = 15
 
 COUNTER_LABELS = [
     ("tags", "Events tagged"),
@@ -330,7 +333,7 @@ def build_status(state_dir, hostname, device_id, diykey_cfg, environ=None,
     drift = _protect_drift(sent, now_flags) if reporting["state"] == "running" else None
     apply = targets.apply_info(state_dir, environ, platform, target)
     system = _setting_rows(catalog.SYSTEM, values, file_values, environ)
-    events, counters, stages = activity.read(state_dir, limit=40, now=now)
+    events, counters, stages = activity.read(state_dir, limit=ACTIVITY_FEED_LIMIT, now=now)
     counter_rows = []
     for key, label in COUNTER_LABELS:
         row = counters.get(key) or {}

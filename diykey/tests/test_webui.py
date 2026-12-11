@@ -307,6 +307,15 @@ class TestBuildStatus(unittest.TestCase):
                          "2 saved settings wait to take effect when the key restarts: A, B.")
         self.assertIn("supportTts: true", items[4]["detail"])
 
+    def test_live_task_feed_is_limited_to_the_last_fifteen(self):
+        for i in range(20):
+            activity.record(self.d, "summary", total_ms=i)
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1",
+                                        {"fw_version": "2.2.8"})
+        self.assertEqual(webui.ACTIVITY_FEED_LIMIT, 15)
+        self.assertEqual(len(status["activity"]["events"]), 15)
+
     def test_csrf_tokens(self):
         token = webui._new_token()
         self.assertTrue(webui._check_token(token))

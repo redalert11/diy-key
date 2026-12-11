@@ -71,8 +71,8 @@ SECTIONS = [
         key("DIYKEY_DEVICE_ID", "00000000-0000-4000-8000-000000000001", "A UUID; `uuidgen` makes one.",
             runtimes=(LINUX, MACOS), active=(LINUX, MACOS)),
         key("DIYKEY_HOSTNAME", "diy-key", runtimes=(LINUX, MACOS), active=(LINUX, MACOS)),
-        key("DIYKEY_STATE_DIR", "", "Where adoption state lives. Linux: /var/lib/diy-key/<instance>; "
-            "macOS: the instance's state/ folder. Set it only to use another folder.", runtimes=(LINUX, MACOS)),
+        key("DIYKEY_STATE_DIR", "", "Where adoption state lives: the instance's state/ folder. Set it "
+            "only to use another folder.", runtimes=(MACOS,)),
         key("DIYKEY_SYSID", "0xa5f0", "The sysid Protect sees. The AI Key's is 0xa5f0."),
         key("DIYKEY_PLATFORM", "UP-AI-KEY", "The model string in ucp4 headers and getInfo."),
         key("DIYKEY_DISCOVERY_PLATFORM", "", "The platform in discovery packets, when it differs."),
@@ -231,8 +231,8 @@ SECTIONS = [
             "model; off/0 hides it.", values={DOCKER: "off", LINUX: "openai"}, active=(DOCKER,), local_only=True),
         key("DIYKEY_VLM_MODEL", "mlx-community/<SmolVLM2 or Qwen3-VL-2B repo>", "An mlx-community repo for mlx, "
             "a local folder for transformers, the server's model name for openai."),
-        key("DIYKEY_VLM_URL", "http://127.0.0.1:8000/v3/chat/completions", "openai: the full chat-completions URL.",
-            local_only=True),
+        key("DIYKEY_VLM_URL", "http://127.0.0.1:8000/v3/chat/completions", "openai: the full chat-completions URL. "
+            "Plain http:// only for a host on your own network.", local_only=True),
         key("DIYKEY_VLM_API_KEY", "", "openai: bearer token (stored 0600 in this file).", local_only=True),
         key("DIYKEY_VLM_TIMEOUT", "14", "openai: seconds one summary request may take."),
         key("DIYKEY_VLM_QUEUE", "0", "0 writes summaries on the main task worker (default: own queue)."),
@@ -266,11 +266,12 @@ SECTIONS = [
     section("Speech to text", [
         key("DIYKEY_STT", "openai", "Sends each speech event's audio to a Whisper server with an OpenAI-compatible "
             "endpoint. It writes what people say near the cameras into the console's database.", local_only=True),
-        key("DIYKEY_STT_URL", "http://127.0.0.1:8001/v3/audio/transcriptions", local_only=True),
+        key("DIYKEY_STT_URL", "http://127.0.0.1:8001/v3/audio/transcriptions", "The transcription URL. Plain "
+            "http:// only for a host on your own network.", local_only=True),
         key("DIYKEY_STT_MODEL", "whisper"),
         key("DIYKEY_STT_API_KEY", "", "Bearer token (stored 0600 in this file).", local_only=True),
         key("DIYKEY_STT_CAMERAS", "<camera id>,<camera id>", "Only these cameras (Protect's ids); others are "
-            "refused before any audio is fetched."),
+            "refused before any audio is fetched. Empty means every camera.", local_only=True),
         key("DIYKEY_STT_LANGUAGE", "en", "Fixed language; unset = detected."),
     ], note="Off by default.", notes={DOCKER: "On only with compose.stt.yaml."}),
     section("Person re-ID", [

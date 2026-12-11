@@ -451,6 +451,22 @@ class TestUpload(LibCase):
             self.upload(data, name="bomb.zip")
         self.assertClean()
 
+    def test_zip_needs_room_for_what_it_unpacks_to(self):
+        info = zipfile.ZipInfo("big.onnx")
+        info.compress_type = zipfile.ZIP_DEFLATED
+        data = zip_bytes([(info, b"\0" * 100000)])
+        real = store.shutil.disk_usage
+
+        def room_for_the_upload_only(path):
+            # Enough for the compressed upload, not for the 100 kB it unpacks to.
+            return real(path)._replace(free=len(data) * 4)
+
+        with mock.patch.object(store.shutil, "disk_usage", side_effect=room_for_the_upload_only):
+            with self.assertRaisesRegex(store.ModelError, "not enough free space") as ctx:
+                self.upload(data, name="big.zip")
+        self.assertEqual(ctx.exception.status, 507)
+        self.assertClean()
+
     def test_zip_attacks(self):
         link = zipfile.ZipInfo("link.onnx")
         link.external_attr = (stat.S_IFLNK | 0o777) << 16

@@ -9,7 +9,7 @@ full: [CHANGELOG.md](../CHANGELOG.md).
 
 **Update the console to Protect 7.4 first.** Version 2.0 no longer answers Protect 7.3's Second
 Stage Verification and no longer sends the flags 7.3 reads, so on 7.3 those features stop. For a
-7.3 console, stay on the `v1-pre-refactor` branch.
+7.3 console, stay on the `v1` branch.
 
 `DIYKEY_VERIFY_OVERRIDE` is no longer read; remove it from `diykey.env` when convenient.
 
@@ -27,8 +27,9 @@ Stage Verification and no longer sends the flags 7.3 reads, so on 7.3 those feat
    convenient. Settings saved in the web console are not affected.
 
 3. **The orchestrator can no longer change** the AI Summary and Speech to text backends,
-   addresses or keys (`DIYKEY_VLM`, `DIYKEY_VLM_URL`, `DIYKEY_VLM_API_KEY`, `DIYKEY_STT`,
-   `DIYKEY_STT_URL`, `DIYKEY_STT_API_KEY`). Change those on the key's own web console.
+   addresses, keys or speech-to-text cameras (`DIYKEY_VLM`, `DIYKEY_VLM_URL`,
+   `DIYKEY_VLM_API_KEY`, `DIYKEY_STT`, `DIYKEY_STT_URL`, `DIYKEY_STT_API_KEY`,
+   `DIYKEY_STT_CAMERAS`). Change those on the key's own web console.
 
 Every setting is described in [settings.md](settings.md), and each runtime has an example
 `diykey.env` under `deploy/`.
@@ -53,22 +54,33 @@ before you start. Model downloads moved to `tools/fetch/` and still fill `deploy
 ## Linux with systemd
 
 Instance state moves out of the checkout, from `diykey/instances/<name>/` to
-`/var/lib/diy-key/<name>/`:
+`/var/lib/diy-key/<name>/`. Run these from the repository root with the venv's python, the one
+your units already run:
 
-1. Update the checkout, then restart each instance: `sudo systemctl restart
-   diy-key-instance-<name>`. On that start the key moves its folder and leaves `MOVED.txt` in the
-   old one, which the unit (still naming the old folder) follows from then on, and a link to the
-   moved `diykey.env`, so the unit keeps its settings.
-2. Then rewrite each unit with the new folder: `sudo python3 diykey/core/instance_manager.py
-   refresh <name>`. The first run also moves the instance registry to
-   `/var/lib/diy-key/registry.json`.
+1. Update the checkout, then rewrite each unit: `sudo venv/bin/python
+   diykey/core/instance_manager.py refresh <name>`. It stops the instance, moves its folder,
+   writes the unit with the new folder and starts it again. The unit keeps the interpreter it
+   ran before; `--python <path>` picks another. The first run also moves the instance registry
+   to `/var/lib/diy-key/registry.json`.
+2. An instance that starts before you run `refresh` (a reboot, `systemctl restart`) moves its own
+   folder on that start. Its unit still names the old folder, so the old folder keeps
+   `MOVED.txt`, which names the new one, and links to the moved `diykey.env`, `dhclient.conf`
+   and `dhclient.leases`, so the unit keeps its settings and its DHCP setup. Run `refresh`
+   afterwards all the same.
+
+Everything in the folder moves together, including a `diykey.env` of an instance Protect never
+adopted. The move copies the folder first and switches over only once the copy is complete; if
+anything fails, the key keeps using the old folder, unchanged, and says why in its log. `list`
+never moves anything.
 
 A key run by hand (`run_all.py` without `--state-dir`) moves `diykey/stage1_http/` the same way,
 to `/var/lib/diy-key/default` when run as root, or `~/.diy-key/default/state` otherwise.
 
 If the new folder already holds state, nothing is merged: the key keeps using the old folder and
-says so in its log. Move one of them away to settle it. PostgreSQL setup is the same; its SQL is
-in `deploy/postgres/init.sql`.
+says so in its log. Move one of them away to settle it. If `MOVED.txt` names a folder that is
+gone or empty, the key uses the old folder and logs an error; restore the moved folder, or
+delete `MOVED.txt` to start from what the old folder holds. PostgreSQL setup is the same; its
+SQL is in `deploy/postgres/init.sql`.
 
 ## macOS with launchd
 

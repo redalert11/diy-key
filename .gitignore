@@ -21,8 +21,7 @@ deploy/docker/pg-ssl/
 # Runtime state: identity tokens/certs and instance leases
 diykey/adopt_state.json
 diykey/adopt_state.json.*.tmp
-diykey/stage1_http/adopt_state.json
-diykey/stage1_http/adopt_state.json.*.tmp
+diykey/stage1_http/
 diykey/instances/
 diykey.cfg.bak-*
 

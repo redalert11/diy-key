@@ -13,7 +13,7 @@ import math
 import os
 import re
 
-
+from diykey.core import urls
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -509,8 +509,9 @@ def validate(key, value):
             return None, f"{key} must be one of {', '.join(spec['choices'])}"
         return text, ""
     if kind == "url":
-        if not text.lower().startswith(("http://", "https://")):
-            return None, f"{key} must be an http(s) URL"
+        problem = urls.url_problem(text)
+        if problem:
+            return None, f"{key} {problem}"
         return text, ""
     if kind == "csv":
         if not _CSV.match(text):

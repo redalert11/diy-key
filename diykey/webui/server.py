@@ -13,7 +13,9 @@ Writes need the UI access token: DIYKEY_WEBUI_TOKEN, or else
 <state-dir>/webui-token (0600, created on first start). Requests whose Host
 header is a DNS name outside DIYKEY_WEBUI_HOSTS are refused, so a DNS-rebinding
 page cannot reach the UI through the browser of someone on the LAN. Logs also
-need the token because they can contain camera and person names.
+need the token because they can contain camera and person names, and without it the status and
+activity leave out what a user typed or signed in with (camera names, search text, the ChatGPT
+account, service addresses).
 """
 import argparse
 import html
@@ -96,7 +98,9 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                     log.exception("status build failed")
                     responses._json(self, 500, {"error": "status unavailable; see the service log"})
                     return
-                responses._json(self, 200, body)
+                full = self._ui_token_ok()
+                responses._json(self, 200, {**(body if full else status_api.redact(body)),
+                                            "redacted": not full})
                 return
             if parsed.path == "/api/activity":
                 query = urlparse.parse_qs(parsed.query)
@@ -104,7 +108,9 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                 events = activity.find(state_dir, caps=words("caps"), kinds=words("kinds"),
                                        failed=(query.get("failed") or [""])[0] == "1",
                                        limit=(query.get("limit") or ["40"])[0])
-                responses._json(self, 200, {"events": events})
+                full = self._ui_token_ok()
+                responses._json(self, 200, {"events": events if full else status_api.redact_events(events),
+                                            "redacted": not full})
                 return
             if parsed.path == "/api/logs":
                 if not self._ui_token_ok():

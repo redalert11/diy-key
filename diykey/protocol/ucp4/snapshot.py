@@ -4,7 +4,6 @@ loaded models, queues and the flags Protect was sent."""
 import logging
 import os
 import time
-from diykey.core import config
 from diykey.host import runtime_snapshot
 from diykey.ai import clip_embed
 from diykey.ai import e5_embed
@@ -25,17 +24,12 @@ from diykey.ai.handlers import warmup
 log = logging.getLogger("diykey.ucp4")
 
 
-def _ram_model_set(env):
-    """DIYKEY_RAM_MODEL names a model; 0/off is the switch that hides tagging (_enabled)."""
-    return not config.switched_off(env.get("DIYKEY_RAM_MODEL") or "")
-
-
 def _module_states(env=None):
     """Which AI modules this process runs, by the same checks the tasks use. The web UI
     shows these instead of guessing from the environment."""
     env = os.environ if env is None else env
     return {
-        "tags": _ram_model_set(env),
+        "tags": warmup._ram_model_set(env),
         "clip": clip_embed.enabled(env),
         "reid": bool((env.get("DIYKEY_REID_MODEL") or "").strip()),
         "face": feature_flags._enabled(env, "DIYKEY_FACE"),

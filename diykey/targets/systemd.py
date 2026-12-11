@@ -5,14 +5,15 @@
 unit that survives reboot and keeps a fixed identity (MAC/device-id,
 generated once at creation).
 
-Two modes: macvlan (own sub-interface + MAC + DHCP lease, a separate L2
-device) and physical (bound directly to a real interface, no macvlan/dhclient).
+Each instance gets a macvlan sub-interface with its own MAC and DHCP lease (or static
+address), a separate L2 device. destroy refuses a registry entry in physical mode (bound to a
+real interface), which create never writes, rather than tear down the host's own network.
 
-CLI usage:
-  sudo python3 core/instance_manager.py create <name> [--parent-iface <iface>]
-  sudo python3 core/instance_manager.py destroy <name>
-  sudo python3 core/instance_manager.py refresh <name>
-  python3 core/instance_manager.py list
+CLI usage, from the repository root:
+  sudo venv/bin/python diykey/core/instance_manager.py create <name> [--parent-iface <iface>]
+  sudo venv/bin/python diykey/core/instance_manager.py destroy <name>
+  sudo venv/bin/python diykey/core/instance_manager.py refresh <name> [--python <interpreter>]
+  sudo venv/bin/python diykey/core/instance_manager.py list
 """
 import argparse
 import json
@@ -57,32 +58,37 @@ def _unit_path(name):
 
 
 def _move_legacy_registry():
-    """Before v2 the registry and instance folders lived in diykey/instances/. Move them, and
-    point each entry at its new folder; units are rewritten by the next create or refresh and
-    meanwhile follow the MOVED.txt each old folder keeps."""
+    """Before v2 the registry and instance folders lived in diykey/instances/. Move the
+    registry; each instance's folder moves when that instance next starts (or on refresh),
+    and _load_registry follows the MOVED.txt it leaves behind."""
     old = os.path.join(state.LEGACY_INSTANCES, "registry.json")
     if os.path.exists(REGISTRY_PATH) or not os.path.exists(old):
         return
     with open(old) as f:
         reg = json.load(f)
-    for entry in reg.values():
-        if entry.get("state_dir"):
-            entry["state_dir"] = state.settle(entry["state_dir"])
     os.makedirs(INSTANCES_DIR, exist_ok=True)
     _save_registry(reg)
     os.replace(old, old + ".moved")
 
 
 def _load_registry():
+    """The registry, each entry's state_dir resolved to the folder in use. Never moves state:
+    this runs for `list` too, while the instances may be running."""
     _move_legacy_registry()
     try:
         with open(REGISTRY_PATH) as f:
-            return json.load(f)
+            reg = json.load(f)
     except FileNotFoundError:
         return {}
+    except PermissionError:
+        raise
     except (OSError, json.JSONDecodeError) as e:
         # Returning {} here would make create overwrite every existing instance.
         raise RuntimeError(f"instance registry {REGISTRY_PATH} is unreadable: {e}") from e
+    for entry in reg.values():
+        if entry.get("state_dir"):
+            entry["state_dir"] = state.resolve(entry["state_dir"])
+    return reg
 
 
 def _save_registry(reg):
@@ -146,7 +152,8 @@ def _build_unit(entry):
         "--hostname", entry["hostname"],
         "--state-dir", entry["state_dir"],
     ]
-    exec_start = " ".join(shlex.quote(a) for a in [sys.executable, RUN_ALL] + common_args)
+    python = entry.get("python") or sys.executable
+    exec_start = " ".join(shlex.quote(a) for a in [python, RUN_ALL] + common_args)
 
     pre_lines = []
     post_lines = []
@@ -220,7 +227,7 @@ def _prepare_state(entry):
     """Write the per-instance dhclient config used by the unit (capability
     files are written by _build_unit's caller, not by the renderer)."""
     if entry["mode"] == "macvlan" and entry.get("netmode") != "static":
-        os.makedirs(entry["state_dir"], exist_ok=True)
+        os.makedirs(entry["state_dir"], mode=0o700, exist_ok=True)
         with open(os.path.join(entry["state_dir"], "dhclient.conf"), "w") as f:
             f.write(f'send host-name "{entry["hostname"]}";\n')
 
@@ -235,14 +242,39 @@ def _write_and_start_unit(entry):
         raise InstanceError(f"systemd failed to start the instance: {r.stderr.strip()}")
 
 
-def refresh_instance(name):
-    """Rewrite and restart an existing instance's unit from the registry,
-    picking up the current interpreter (sys.executable) and paths while
-    preserving identity (MAC/device-id)."""
+def _unit_python(name):
+    """The interpreter an installed unit runs, from its ExecStart line, or None."""
+    try:
+        with open(_unit_path(name), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("ExecStart="):
+                    words = shlex.split(line[len("ExecStart="):])
+                    return words[0] if words else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def refresh_instance(name, python=None):
+    """Rewrite and restart an existing instance's unit from the registry, preserving its
+    identity (MAC/device-id). The unit keeps the interpreter it was created with unless
+    `python` names another, so refreshing with the system python can't drop the venv. A
+    pre-v2 state folder is moved first, with the instance stopped, so the unit names the new
+    folder."""
     reg = _load_registry()
     entry = reg.get(name)
     if not entry:
         raise InstanceError(f"no such instance {name!r}")
+    before = dict(entry)
+    entry["python"] = (os.path.abspath(python) if python
+                       else entry.get("python") or _unit_python(name) or sys.executable)
+    if state.needs_move(entry["state_dir"]):
+        _systemctl("stop", _unit_name(name))
+        if _is_active(name):
+            raise InstanceError(f"could not stop {_unit_name(name)} to move its state")
+        entry["state_dir"] = state.settle(entry["state_dir"])
+    if entry != before:
+        _save_registry(reg)
     _write_and_start_unit(entry)
     _systemctl("restart", _unit_name(name))
     return {**entry, "name": name, "running": True}
@@ -278,7 +310,9 @@ def create_instance(name, parent_iface=None, ip=None, netmask=None, gateway=None
 
     iface = f"dk-{name}"[:15]
     state_dir = os.path.abspath(state_dir) if state_dir else os.path.join(INSTANCES_DIR, name)
-    os.makedirs(state_dir, exist_ok=True)
+    # It holds the adopt token, the device key and API keys in diykey.env.
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    os.chmod(state_dir, 0o700)
 
     netmode = "dhcp"
     if ip or (str(cfg["mode"]).lower() == "static" and cfg.get("ip")):
@@ -296,6 +330,7 @@ def create_instance(name, parent_iface=None, ip=None, netmask=None, gateway=None
         "device_id": str(device_id) if device_id else str(uuid.uuid4()),
         "hostname": f"{cfg['hostname']}-{name}",
         "state_dir": state_dir,
+        "python": sys.executable,
         "netmode": netmode,
         "ip": ip or "",
         "netmask": netmask or "",
@@ -397,9 +432,12 @@ def main():
                            help="remove the unit and registry entry but keep the instance state")
 
     p_refresh = sub.add_parser("refresh",
-                               help="rewrite an existing instance's unit (current interpreter/"
-                                    "paths) and restart it, preserving its identity")
+                               help="rewrite an existing instance's unit (current paths) and "
+                                    "restart it, preserving its identity and interpreter")
     p_refresh.add_argument("name")
+    p_refresh.add_argument("--python", default=None,
+                           help="interpreter for the unit (default: the one it already runs, "
+                                "else the one running this command)")
 
     sub.add_parser("list")
 
@@ -419,12 +457,16 @@ def main():
             destroy_instance(args.name, keep_state=args.keep_state)
             print(f"destroyed {args.name!r}")
         elif args.cmd == "refresh":
-            entry = refresh_instance(args.name)
+            entry = refresh_instance(args.name, python=args.python)
             print(json.dumps(entry, indent=2))
         elif args.cmd == "list":
             print(json.dumps(list_instances(), indent=2))
     except InstanceError as e:
         sys.exit(f"error: {e}")
+    except PermissionError as e:
+        # The registry and state folders are root's (0600/0700).
+        sys.exit(f"error: no permission to read or write {e.filename or INSTANCES_DIR}; "
+                 f"run it with sudo")
 
 
 

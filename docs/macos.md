@@ -17,7 +17,7 @@ alias. Pick a free address outside your router's DHCP pool first.
 brew install postgresql@17 pgvector ffmpeg python@3.14
 git clone https://github.com/hutchx86/diy-key && cd diy-key
 python3 -m venv venv && venv/bin/pip install -e ".[lpr]"
-mkdir -p ~/.diy-key/main && cp deploy/macos/diykey.env.example ~/.diy-key/main/diykey.env
+mkdir -p ~/.diy-key/main && install -m 600 deploy/macos/diykey.env.example ~/.diy-key/main/diykey.env
 uuidgen | tr A-Z a-z                      # the key's device ID
 ```
 
@@ -172,6 +172,11 @@ DIYKEY_INSTANCE=<name> deploy/macos/launchd.sh status
 ```
 
 `touch ~/.diy-key/<name>/restart` still works without sudo; the script's header lists the rest.
+
+The daemon runs as root, but its code, venv and `diykey.env` are in your own checkout and home
+folder, so anything that can write there as your user can run code as root at the next restart.
+This is a known trade-off of running from a checkout. Keep the checkout and `~/.diy-key/`
+writable only by you, or run the key from a separate macOS account.
 
 The scripts used to be in `scripts/`. `scripts/diykey_service.sh` and `scripts/macos_launchd.sh`
 stay as small wrappers that run the new ones, so a daemon installed before the move keeps

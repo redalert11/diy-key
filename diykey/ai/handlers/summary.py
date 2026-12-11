@@ -14,7 +14,7 @@ from diykey.protocol.ucp4.task_meta import EPOCH_MS_MIN, _flatten_meta, _meta_st
 
 from diykey.ai.handlers import common as handler_common
 from diykey.protocol.ucp4 import flags as feature_flags
-from diykey.ai.handlers import recognize
+from diykey.ai.handlers import recognize_post
 from diykey.protocol.ucp4 import state as ucp4_state
 from diykey.protocol.ucp4 import tasks as task_queue
 
@@ -219,9 +219,9 @@ def _post_vlm_description(console_host, mac_nosep, body, frames, scene=None):
         return
     text = scene_memory.summary_text(text, scene)
     log.info("event %s: summary %r (context %r)", event_id, text, context)
-    recognize._post_recognize_result(console_host, mac_nosep, body.get("resUrl"), camera_id, event_id,
-                           {"cameraId": camera_id, "eventId": event_id, "status": "success",
-                            "description": text})
+    recognize_post._post_recognize_result(console_host, mac_nosep, body.get("resUrl"), camera_id, event_id,
+                                          {"cameraId": camera_id, "eventId": event_id, "status": "success",
+                                           "description": text})
 
 
 # requestAi's visionToLanguage target (Protect M/490990:11).

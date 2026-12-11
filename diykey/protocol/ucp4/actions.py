@@ -18,6 +18,7 @@ from diykey.ai.handlers import describe
 from diykey.ai.handlers import enhance
 from diykey.protocol.ucp4 import flags as feature_flags
 from diykey.protocol.ucp4 import firmware_update
+from diykey.protocol.ucp4.errors import ActionError, INVALID_ARGUMENT_CODE, IO_ERROR_CODE, UNKNOWN_ACTION_CODE
 from diykey.protocol.ucp4 import nl_search_socket
 from diykey.host import pg_usage
 from diykey.ai.handlers import recognize
@@ -66,18 +67,6 @@ def _apply_pg_password(new_password):
         log.info("changeUserPassword: applied the rotated password to PostgreSQL")
 
 
-class ActionError(Exception):
-    """handle_action's way to fail a request: _consume sends it as the response head's
-    errorCode/error (ucpv4_send_response's {"errorCode":%d,"error":"%m"} shape)."""
-
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code, self.message = code, message
-
-
-UNKNOWN_ACTION_CODE = -95
-
-
 # Admin actions the firmware routes (ui-websocketd + syswrapper) that DIY-Key has nothing to do
 # for; Protect expects them to succeed. locate stays an ack although supportLocate is false.
 ACK_ONLY_ACTIONS = frozenset({
@@ -92,13 +81,6 @@ HANDLED_ACTIONS = frozenset({
     "recognizeKeyFrames", "enhanceImage", "enhanceImageGroup",
     "RequestAI", "factoryReset", "restoreDefault", "reboot", "changeDescribePrompts",
     "getSupportInfo", "speechToText"})
-
-
-# EPERM: a speechToText for a camera outside DIYKEY_STT_CAMERAS.
-STT_REFUSED_CODE = -1
-
-
-_stt_refused_logged = set()
 
 
 _ack_only_logged = set()
@@ -139,13 +121,6 @@ def _factory_reset(action):
 
 
 DESCRIBE_PROMPTS_MAX_BYTES = 64000  # Protect's own limit
-
-
-# Protect does not read the reply, so the code for a refused body only has to be non-zero.
-INVALID_ARGUMENT_CODE = -22
-
-
-IO_ERROR_CODE = -5  # EIO, errno-style like the codes above
 
 
 def _decode_b64_strings(value):

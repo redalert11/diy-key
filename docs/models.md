@@ -74,11 +74,19 @@ more CPUs than the host has). Stopping it during a job marks the job failed; Ret
 [tools/model_export/README.md](../tools/model_export/README.md#setup), with the console's
 jobs folder (`<state-dir>/convert-jobs`, or `DIYKEY_CONVERT_JOBS`) and model library
 (`<state-dir>/models`, or `DIYKEY_MODEL_LIBRARY`). The waiting job's card shows the command with
-this instance's paths:
+this instance's paths. On macOS:
 
 ```bash
 ~/model-export-venv/bin/python tools/model_export/run_job.py \
-    --jobs ~/.diy-key/<instance>/convert-jobs --library ~/.diy-key/<instance>/models \
+    --jobs ~/.diy-key/<instance>/state/convert-jobs --library ~/.diy-key/<instance>/state/models \
+    --clip-python ~/clip-export-venv/bin/python
+```
+
+On Linux the instance folder belongs to root, so run it with `sudo`:
+
+```bash
+sudo ~/model-export-venv/bin/python tools/model_export/run_job.py \
+    --jobs /var/lib/diy-key/<instance>/convert-jobs --library /var/lib/diy-key/<instance>/models \
     --clip-python ~/clip-export-venv/bin/python
 ```
 

@@ -131,7 +131,7 @@ With every model loaded the key itself uses about 6.4 GB of RAM, 3.7 GB of it fo
 server runs separately and needs its own; summaries from a cloud service need none.
 
 Works with UniFi Protect 7.4.114. Protect 7.3 is no longer supported: it needs Second Stage
-Verification and feature flags that 7.4 removed, so run the `v1-pre-refactor` branch for a 7.3 console.
+Verification and feature flags that 7.4 removed, so run the `v1` branch for a 7.3 console.
 
 Models, and how to get or export them: [docs/models.md](docs/models.md).
 
@@ -152,7 +152,7 @@ address outside your router's DHCP pool first.
 
 ```bash
 git clone https://github.com/hutchx86/diy-key && cd diy-key/deploy/docker
-cp .env.example .env && cp diykey.env.example diykey.env
+cp .env.example .env && install -m 600 diykey.env.example diykey.env
 openssl rand -hex 24 > pg_superuser.secret
 uuidgen                                   # the key's device ID, for .env
 ```

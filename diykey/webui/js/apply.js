@@ -5,7 +5,7 @@ import {labelOf, rowKeys, rows, sentence} from "./board-data.js";
 import {auto, changes, writable} from "./changes.js";
 import {cloud} from "./cloud.js";
 import {WARMUP} from "./data.js";
-import {api, freshCsrf} from "./http.js";
+import {api, forgetToken, freshCsrf} from "./http.js";
 import {flush, load, render, takeStatus} from "./main.js";
 import {takeFinished} from "./model-files.js";
 import {keepFocus, pressed, toast} from "./render.js";
@@ -157,7 +157,9 @@ export function watchRestart(what, text) {
   setTimeout(watchStep, 800);
 }
 export async function getStatus(timeout) {
-  const n = S.cl.n, s = await api("/api/status", {timeout});
+  const n = S.cl.n, sent = S.token, s = await api("/api/status", {timeout, auth: true});
+  // Without a valid token the key leaves out names and typed text; a stored token it refuses is stale.
+  if (isObj(s) && s.redacted && sent && sent === S.token) forgetToken();
   if (n !== S.cl.n && isObj(s) && cloud()) s.cloud = cloud();
   takeStatus(s);
 }

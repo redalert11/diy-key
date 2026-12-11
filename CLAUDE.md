@@ -10,15 +10,15 @@ work) and the guide for your runtime (`docs/docker.md`, `docs/linux.md`, `docs/m
 DIY-Key makes a Linux or macOS host present itself to UniFi Protect as an **AI Key**
 (`UP-AI-KEY`, sysid `0xa5f0`) and do the AI Key's work. It runs in Docker, under systemd on
 Linux (the Orange Pi 5 Plus / RK3588 is the original target) and under launchd on macOS. Works
-with Protect 7.4.114; 7.3 support was dropped in 2.0 (`v1-pre-refactor` keeps it).
+with Protect 7.4.114; 7.3 support was dropped in 2.0 (`v1` keeps it).
 Interoperability only: no vendor code or binaries in the repo, no console modification.
 
 ## Working rules
 
-- **`main` is the integration branch** and must keep Docker, Linux and macOS working. The
-  `MacOS` branch is retired; its work is in `main`. The v2 layout lands on `v2-refactor`, which
-  replaces `main` once tested (the old one is kept as `v1-pre-refactor`). Ask before pushing or
-  opening a PR. Pull requests follow [CONTRIBUTING.md](CONTRIBUTING.md).
+- **`main` is the integration branch** and must keep Docker, Linux and macOS working. It holds
+  v2 (this layout, Protect 7.4); `v1` is the archive of the pre-v2 code for Protect 7.3. The
+  `MacOS` branch is retired; its work is in `main`. Ask before pushing or opening a PR. Pull
+  requests follow [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Never commit vendor material**: firmware, extracted packages, Protect's `service.js`/UI
   bundle, `ram_tags.csv`, model weights. They live outside the repo (see "Lab" below); reference
   them by path or env var.
@@ -44,10 +44,10 @@ Interoperability only: no vendor code or binaries in the repo, no console modifi
 | Path | Role |
 |---|---|
 | `diykey/run_all.py` | Starts and supervises every part with `python -m diykey.<module>`; moves a pre-v2 state folder once (`core/state.py`) |
-| `diykey/core/` | `config.py` (identity, `diykey.cfg` + `DIYKEY_*`, state files, log redaction), `state.py` (state folders, the one-time move), `fw_release.py` (a new instance's firmware version), `env_schema.py` (features and editable settings, as data), `features.py` (what they mean for a `diykey.env`: rows, problems, advertised flags), `env_reference.py` (every setting) |
+| `diykey/core/` | `config.py` (identity, `diykey.cfg` + `DIYKEY_*`, state files, log redaction), `state.py` (state folders, the one-time move), `fw_release.py` (a new instance's firmware version), `env_schema.py` (features and editable settings, as data), `features.py` (what they mean for a `diykey.env`: rows, problems, advertised flags), `env_reference.py` (every setting), `urls.py` (plain http only to home hosts; no redirects) |
 | `diykey/protocol/` | `discovery.py` (UDP/10001), `adopt_http.py` (HTTPS :8080) |
-| `diykey/protocol/ucp4/` | `client.py` (connect, reconnect, read frames), `actions.py` (Protect's RPCs), `flags.py` (getInfo feature flags), `tasks.py` (task queue), `snapshot.py` (`runtime.json`), `nl_search_socket.py` (:7443), `firmware_update.py`, `firmware.py`, `state.py`, `wire.py` (record framing), `task_meta.py` |
-| `diykey/ai/handlers/` | One module per AI task: `recognize.py` (recognizeKeyFrames), `summary.py` (AI Summary), `describe.py` (Deep Analysis describe/embeddings), `enhance.py`, `speech.py`, `segment.py`; `warmup.py` (model loading, shared tagger); `common.py` |
+| `diykey/protocol/ucp4/` | `client.py` (connect, reconnect, read frames), `actions.py` (Protect's RPCs), `flags.py` (getInfo feature flags), `tasks.py` (task queue), `snapshot.py` (`runtime.json`), `nl_search_socket.py` (:7443), `firmware_update.py`, `firmware.py`, `state.py`, `wire.py` (record framing), `task_meta.py`, `errors.py` (ActionError and its codes) |
+| `diykey/ai/handlers/` | One module per AI task: `recognize.py` (recognizeKeyFrames), `summary.py` (AI Summary), `describe.py` (Deep Analysis describe/embeddings), `enhance.py`, `speech.py`, `segment.py`; `warmup.py` (model loading, shared tagger); `recognize_post.py` (the recognizeKeyFrames result POST); `common.py` |
 | `diykey/ai/` | The models: `ram_tagger`, `clip_embed`, `nl_search`, `e5_embed`, `rerank_server` (:8123 for Protect's `rerank()`), `face_recog`, `face_enhance`, `lpr`, `reid_model`, `vlm_describe`, `scene_memory`, `package_detect`, `speech_to_text`, `clip_fetch`, `idle_unload`, `ov_session`, `text_onnx` |
 | `diykey/ai/cloud/` | AI services for summaries: `vision.py`, `consent.py` (which camera may go to which service), `chatgpt_auth.py` |
 | `diykey/host/` | `system_stats.py` (systemMetrics), `pg_access.py` (psql, pg_hba admission), `pg_usage.py` (PsqlUsage), `activity.py`, `runtime_snapshot.py` (`runtime.json` and its freshness) |
@@ -56,7 +56,7 @@ Interoperability only: no vendor code or binaries in the repo, no console modifi
 | `diykey/orchestrator/` | diy-orchestrator reporter and control (`settings.set` refuses local-only settings) |
 | `diykey/webui/` | Local web console: `server.py` (routes), `access.py`, `responses.py`, `status_api.py`, `cloud_api.py`, `convert_api.py`, `cameras.py`; the page `webui.html`, `webui.css`, `webui-mode.js`, `js/` (ES modules, entry `main.js`), `fonts/` |
 | `deploy/` | `docker/` (Dockerfile, compose files), `linux/`, `macos/` (launchd.sh, service.sh, paths.sh, pg_init.sh; stubs stay in `scripts/`), `postgres/init.sql` |
-| `tools/` | `model_export/` (exporters, the converter's `run_job.py`), `fetch/` (model downloads), `gen_env_examples.py`, `requirements.py` |
+| `tools/` | `model_export/` (exporters, the converter's `run_job.py`), `fetch/` (model downloads), `gen_env_examples.py`, `requirements.py`, `check_imports.py` (import rules) |
 
 ## Protocol facts (hard to rediscover; each names the Protect version it was read in)
 
@@ -119,7 +119,7 @@ Interoperability only: no vendor code or binaries in the repo, no console modifi
   `aiFeatureSettings`. User-facing note: `docs/features.md`.
 - **Second Stage Verification is gone in 7.4.114**: no `second_verifier_mlabel` call or
   reverification route in its service.js, and its getInfo handler deletes
-  `featureFlags.supportSecondVerify`. The key no longer implements it (`v1-pre-refactor` does).
+  `featureFlags.supportSecondVerify`. The key no longer implements it (`v1` does).
 - **No device gRPC**: 7.4.114 serves ProtectAPI itself (`bindAsync` on its own host:port) and
   has no ProtectAPI client, so nothing calls an AI Key's gRPC service; the key runs none.
 

@@ -27,11 +27,18 @@ def _wav(path, samples):
 class _FakeServer(http.server.BaseHTTPRequestHandler):
     requests = []
     auth = []
-    status, reply = 200, b""
+    status, reply, location = 200, b"", ""
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         type(self).auth.append(self.headers.get("Authorization"))
+        if self.location and self.path != self.location:
+            type(self).requests.append((self.path, {}))
+            self.send_response(307)
+            self.send_header("Location", self.location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         msg = email.parser.BytesParser().parsebytes(
             b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
         fields = {part.get_param("name", header="content-disposition"):
@@ -63,6 +70,7 @@ class TranscribeTest(unittest.TestCase):
 
     def setUp(self):
         _FakeServer.requests, _FakeServer.auth, _FakeServer.status = [], [], 200
+        _FakeServer.location = ""
         _FakeServer.reply = json.dumps({"text": " Hello there. Bye.", "segments": [
             {"text": " Hello there.", "start": 0.0, "end": 1.5},
             {"text": " Bye.", "start": 1.5, "end": 2.25}]}).encode()
@@ -102,6 +110,12 @@ class TranscribeTest(unittest.TestCase):
         _FakeServer.status, _FakeServer.reply = 404, b'{"error": "graph not found"}'
         with self.assertRaisesRegex(RuntimeError, "404"):
             stt.transcribe(self.wav, self._env())
+
+    def test_a_redirect_is_not_followed(self):
+        _FakeServer.location = "/elsewhere"
+        with self.assertRaisesRegex(RuntimeError, "307"):
+            stt.transcribe(self.wav, self._env(DIYKEY_STT_API_KEY="sk-test"))
+        self.assertEqual([path for path, _ in _FakeServer.requests], ["/v3/audio/transcriptions"])
 
     def test_bad_url_raises(self):
         with self.assertRaises(ValueError):

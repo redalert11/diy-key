@@ -61,6 +61,7 @@ import cv2
 import numpy as np
 
 from diykey.ai.cloud import vision
+from diykey.core import urls
 
 log = logging.getLogger("diykey.vlm")
 
@@ -242,7 +243,7 @@ def _openai_backend(model):
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
                                      headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout or summary_timeout()) as resp:
+            with urls.urlopen_no_redirect(req, timeout=timeout or summary_timeout()) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"HTTP {resp.status}")
                 reply = json.loads(resp.read())

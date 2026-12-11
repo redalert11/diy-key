@@ -133,6 +133,27 @@ class PermissionTest(CloudCase):
             with self.assertRaises(ValueError, msg=url):
                 consent.chat_url(url)
 
+    def test_addresses_carry_no_credentials(self):
+        for url in ("https://:secret@x.example/v1", "https://u@x.example/v1", "https://@x.example/v1",
+                    "https://x.example/v1?key=abc", "https://x.example/v1?api_key=abc",
+                    "https://x.example/v1?access_token=abc", "https://x.example/v1?a=1&Password=p",
+                    "https://x.example/v1?sig=abc"):
+            with self.assertRaises(ValueError, msg=url):
+                consent.chat_url(url)
+        self.assertEqual(consent.chat_url("https://x.example/v1?api-version=2024-06-01"),
+                         "https://x.example/v1/chat/completions?api-version=2024-06-01")
+
+    def test_public_view_drops_the_query(self):
+        consent.update(self.d, {"other": {"url": "https://x.example/v1?api-version=2024-06-01",
+                                          "api_key": "k-other", "cameras": ["cam1"]}})
+        view = consent.public(consent.load(self.d))
+        self.assertEqual(view["other"]["url"], "https://x.example/v1")
+        # Sent back as shown, it is the same address: key and cameras stay.
+        consent.update(self.d, {"other": {"url": view["other"]["url"], "model": "m"}})
+        row = consent.load(self.d)["other"]
+        self.assertEqual(row["url"], "https://x.example/v1?api-version=2024-06-01")
+        self.assertEqual((row["api_key"], row["cameras"]), ("k-other", ["cam1"]))
+
     def test_bad_changes_are_refused_whole(self):
         for change in ({"service": "x"}, {"daily_max": 0}, {"daily_max": True}, {"nope": 1},
                        {"claude": {"cameras": ["../x"]}}, {"claude": {"url": "https://x"}},

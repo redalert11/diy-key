@@ -43,8 +43,8 @@ With a control key the key asks for commands every 5 seconds:
 - `settings.get` returns the key's settings, as the web console shows them.
 - `settings.set` changes settings in `diykey.env`, optionally followed by a restart. It refuses
   the settings that decide where camera pictures and audio go (`DIYKEY_VLM`, `DIYKEY_VLM_URL`,
-  `DIYKEY_VLM_API_KEY`, `DIYKEY_STT`, `DIYKEY_STT_URL`, `DIYKEY_STT_API_KEY`): those can only
-  be changed at the key itself.
+  `DIYKEY_VLM_API_KEY`, `DIYKEY_STT`, `DIYKEY_STT_URL`, `DIYKEY_STT_API_KEY`,
+  `DIYKEY_STT_CAMERAS`): those can only be changed at the key itself.
 - `settings.restart` restarts the key.
 
 Each command is done once. The key keeps the IDs of commands it has seen in

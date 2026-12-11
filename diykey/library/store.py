@@ -727,10 +727,12 @@ def _zip_member(name):
     return parts
 
 
-def unzip(path, dest, limit):
+def unzip(path, dest, limit, free_bytes=None):
     """Unpack a zip into dest, refusing absolute paths, "..", links and special files, more
     than ZIP_MAX_ENTRIES entries and more than `limit` bytes unpacked (counted as written, so a
-    lying header doesn't help). macOS's __MACOSX and .DS_Store entries are skipped."""
+    lying header doesn't help). macOS's __MACOSX and .DS_Store entries are skipped. With
+    `free_bytes`, a zip whose entries declare more than that is refused before anything is
+    written; no entry may write past its declared size, so that total bounds the unpacked size."""
     try:
         archive = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError) as e:
@@ -756,6 +758,8 @@ def unzip(path, dest, limit):
             if declared > limit:
                 raise ModelError(f"the zip unpacks to more than {limit} bytes")
             plan.append((info, parts))
+        if free_bytes is not None and declared > free_bytes:
+            raise ModelError("not enough free space to unpack the zip", 507)
         written = 0
         root = os.path.realpath(dest)
         for info, parts in plan:
@@ -847,9 +851,7 @@ def upload(stream, length, kind, name, state_dir, environ=None, docker=False):
         os.mkdir(content)
         is_zip = filename.lower().endswith(".zip")
         if is_zip:
-            if shutil.disk_usage(root).free < length:
-                raise ModelError("not enough free space to unpack the zip", 507)
-            unzip(part, content, limit)
+            unzip(part, content, limit, free_bytes=shutil.disk_usage(root).free)
             os.remove(part)
             content = _single_top(content)
             display = filename[:-4] or "model"

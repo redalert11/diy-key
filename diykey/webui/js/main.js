@@ -201,7 +201,7 @@ $("#orch-form").addEventListener("submit", (e) => { e.preventDefault(); if (!$("
 $("#o-undo").addEventListener("click", undoOrch);
 $("#o-clear").addEventListener("click", () => saveOrch(true));
 
-$("#unlock-form").addEventListener("submit", submitUnlock);
+$("#unlock-form").addEventListener("submit", async (e) => { await submitUnlock(e); if (S.token && S.status && S.status.redacted) load(); });
 $("#unlock-no").addEventListener("click", () => $("#unlock").close());
 $("#unlock").addEventListener("close", () => { const c = cancelUnlock; setCancelUnlock(null); setAfterUnlock(null); if (c) c(); });
 // Colour mode: follows the system until chosen here; the choice stays in this browser.
@@ -221,7 +221,7 @@ $("#modebtn").addEventListener("click", () => {
 });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyMode);
 applyMode();
-$("#lockbtn").addEventListener("click", () => { forgetToken(); toast("Locked. The next change asks for the token again."); });
+$("#lockbtn").addEventListener("click", () => { forgetToken(); toast("Locked. The next change asks for the token again."); load(); });
 
 window.addEventListener("resize", () => { const b = $("#bar").firstChild; document.documentElement.style.setProperty("--ab-h", (b ? b.offsetHeight : 0) + "px"); });
 // Changes live in this page until they are applied, and an upload in its connection.

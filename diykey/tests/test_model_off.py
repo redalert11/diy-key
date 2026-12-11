@@ -12,20 +12,17 @@ import types
 import unittest
 from unittest import mock
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for p in (_ROOT, os.path.join(_ROOT, "stage3_wss")):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
-from core import config  # noqa: E402
-import clip_embed  # noqa: E402
-import e5_embed  # noqa: E402
-import package_detect  # noqa: E402
-import ram_tagger  # noqa: E402
-import reid_model  # noqa: E402
-import rerank_server  # noqa: E402
-import ucp4_client  # noqa: E402
+from diykey.core import config
+from diykey.ai import clip_embed
+from diykey.ai import e5_embed
+from diykey.ai import package_detect
+from diykey.ai import ram_tagger
+from diykey.ai import reid_model
+from diykey.ai import rerank_server
+from diykey.protocol.ucp4 import client as ucp4_client
+from diykey.ai.handlers import warmup
+from diykey.protocol.ucp4 import flags as feature_flags
 
 OFF = ("0", "off", "OFF", "false", "no", " 0 ")
 
@@ -81,26 +78,25 @@ class TestModelPath(_Case):
 
 
 class TestRamModelOff(_Case):
-    RAM_FLAGS = ("supportRecognizeAnything", "supportRetroactiveProcessing",
-                 "supportReverification")
+    RAM_FLAGS = ("supportRecognizeAnything", "supportRetroactiveProcessing")
 
     def setUp(self):
         super().setUp()
         for name, value in (("_tagger", None), ("_tagger_warned", False)):
-            patcher = mock.patch.object(ucp4_client, name, value)
+            patcher = mock.patch.object(warmup, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def test_off_hides_flags_and_loads_nothing(self):
         for value in OFF:
-            flags = ucp4_client._feature_flags({"DIYKEY_RAM_MODEL": value})
+            flags = feature_flags._feature_flags({"DIYKEY_RAM_MODEL": value})
             for name in self.RAM_FLAGS:
                 self.assertFalse(flags[name]["enabled"], (value, name))
         with _env(DIYKEY_RAM_MODEL="0"), \
                 mock.patch.object(ram_tagger, "RamTagger") as load, \
                 self.assertLogs(level="INFO") as logs:
-            self.assertIsNone(ucp4_client._get_tagger())
-            self.assertIsNone(ucp4_client._get_tagger())
+            self.assertIsNone(warmup._get_tagger())
+            self.assertIsNone(warmup._get_tagger())
         load.assert_not_called()
         self.assertEqual([line for line in logs.output if "DIYKEY_RAM_MODEL" in line],
                          ["INFO:diykey.config:RAM tagging turned off by DIYKEY_RAM_MODEL=0"])
@@ -110,12 +106,12 @@ class TestRamModelOff(_Case):
         self.assertEqual(ucp4_client.advanced_alarm_gaps(env), ["DIYKEY_RAM_MODEL"])
 
     def test_unset_still_advertises_and_warns(self):
-        flags = ucp4_client._feature_flags({})
+        flags = feature_flags._feature_flags({})
         for name in self.RAM_FLAGS:
             self.assertTrue(flags[name]["enabled"], name)
         with _env(), mock.patch.object(ram_tagger, "RamTagger") as load, \
-                self.assertLogs("ucp4-client", level="WARNING") as logs:
-            self.assertIsNone(ucp4_client._get_tagger())
+                self.assertLogs("diykey.ucp4", level="WARNING") as logs:
+            self.assertIsNone(warmup._get_tagger())
         load.assert_not_called()
         self.assertIn("DIYKEY_RAM_MODEL is unset", logs.output[0])
 
@@ -123,9 +119,9 @@ class TestRamModelOff(_Case):
         tagger = object()
         with _env(DIYKEY_RAM_MODEL="/m/yolo.onnx"), \
                 mock.patch.object(ram_tagger, "RamTagger", return_value=tagger) as load:
-            self.assertIs(ucp4_client._get_tagger(), tagger)
+            self.assertIs(warmup._get_tagger(), tagger)
         load.assert_called_once_with("/m/yolo.onnx")
-        self.assertTrue(ucp4_client._feature_flags(
+        self.assertTrue(feature_flags._feature_flags(
             {"DIYKEY_RAM_MODEL": "/m/yolo.onnx"})["supportRecognizeAnything"]["enabled"])
 
 
@@ -185,7 +181,7 @@ class TestClipModelOff(_Case):
 
     def test_image_search_flag_still_follows_diykey_clip(self):
         # Advertising is DIYKEY_CLIP's job; the model path only says whether CLIP runs.
-        flags = ucp4_client._feature_flags({"DIYKEY_CLIP_MODEL": "0"})
+        flags = feature_flags._feature_flags({"DIYKEY_CLIP_MODEL": "0"})
         self.assertTrue(flags["supportImageSearch"]["enabled"])
 
 

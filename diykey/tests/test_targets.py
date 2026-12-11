@@ -4,20 +4,14 @@
 import os
 import threading
 import signal
-import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for _path in (_ROOT, os.path.join(_ROOT, "stage7_webui")):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
 
-import targets  # noqa: E402
+from diykey import targets
 
 
 class TestDetect(unittest.TestCase):
@@ -25,6 +19,10 @@ class TestDetect(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.d = self.tmp.name
+        # These describe a Linux or macOS host, also when the tests run in a container.
+        patcher = mock.patch.object(targets, "_in_container", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_linux_state_dir_owns_its_env_file(self):
         info = targets.detect(self.d, {}, "linux")
@@ -47,6 +45,7 @@ class TestDetect(unittest.TestCase):
             return real_exists(path)
 
         with mock.patch.object(targets.os.path, "exists", side_effect=exists), \
+                mock.patch.object(targets, "_in_container", return_value=True), \
              mock.patch.object(targets.os, "access", return_value=True):
             info = targets.detect(self.d, {}, "linux")
         self.assertEqual(info["kind"], "docker")
@@ -63,7 +62,8 @@ class TestDetect(unittest.TestCase):
                 return False
             return real_exists(path)
 
-        with mock.patch.object(targets.os.path, "exists", side_effect=exists):
+        with mock.patch.object(targets.os.path, "exists", side_effect=exists), \
+                mock.patch.object(targets, "_in_container", return_value=True):
             info = targets.detect(self.d, {}, "linux")
         self.assertEqual(info["kind"], "docker")
         self.assertFalse(info["env_writable"])
@@ -106,6 +106,10 @@ class TestRestart(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.d = self.tmp.name
+        # These describe a Linux or macOS host, also when the tests run in a container.
+        patcher = mock.patch.object(targets, "_in_container", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_launchd_touches_the_wrapper_trigger(self):
         trigger = os.path.join(self.d, "restart")
@@ -123,7 +127,7 @@ class TestRestart(unittest.TestCase):
         self.assertIn("docker compose up -d", out["message"])
 
     def test_systemd_without_a_unit_does_not_claim_success(self):
-        with mock.patch.object(targets, "_unit_name", return_value=""), \
+        with mock.patch.object(targets.systemd, "_detected_unit", return_value=""), \
              mock.patch.object(targets, "_which", return_value=""):
             out = targets.restart(self.d, {"DIYKEY_UNIT": "diy-key-missing.service"},
                                   "linux")
@@ -131,7 +135,7 @@ class TestRestart(unittest.TestCase):
 
     def test_systemd_restart_is_scheduled(self):
         calls = []
-        with mock.patch.object(targets, "_unit_name", return_value="diy-key.service"), \
+        with mock.patch.object(targets.systemd, "_detected_unit", return_value="diy-key.service"), \
              mock.patch.object(targets, "_which", return_value="/bin/systemctl"), \
              mock.patch.object(targets.subprocess, "run",
                                side_effect=lambda *a, **k: calls.append(a)):
@@ -150,18 +154,18 @@ class TestObservations(unittest.TestCase):
         self.d = self.tmp.name
 
     def test_database_off(self):
-        self.assertEqual(targets.database_state({"DIYKEY_PG": "0"}),
+        self.assertEqual(targets.services.database_state({"DIYKEY_PG": "0"}),
                          ("off", "DIYKEY_PG=0"))
 
     def test_service_rows_hide_disabled_endpoints(self):
-        rows = targets.service_rows(self.d, {"DIYKEY_PG": "0", "DIYKEY_VLM": "off",
+        rows = targets.services.service_rows(self.d, {"DIYKEY_PG": "0", "DIYKEY_VLM": "off",
                                              "DIYKEY_STT": "off"}, environ={},
                                     platform="linux")
         self.assertEqual([row["id"] for row in rows], ["core", "database"])
         self.assertEqual(rows[1]["state"], "off")
 
     def test_core_row_without_a_snapshot_is_not_reporting(self):
-        rows = targets.service_rows(self.d, {"DIYKEY_PG": "0"}, environ={},
+        rows = targets.services.service_rows(self.d, {"DIYKEY_PG": "0"}, environ={},
                                     platform="linux")
         core = rows[0]
         self.assertEqual(core["id"], "core")
@@ -173,7 +177,7 @@ class TestObservations(unittest.TestCase):
         now = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
         runtime = {"written_at": "2026-01-02T11:59:55Z",
                    "started_at": "2026-01-02T09:30:00.123456Z", "process_mb": 2048}
-        core = targets.core_row(runtime, "Docker", now)
+        core = targets.services.core_row(runtime, "Docker", now)
         self.assertEqual(core["state"], "running")
         self.assertEqual(core["memory"], 2048 * 1024 * 1024)
         self.assertEqual(core["uptime"], "2 h 29 m")
@@ -182,7 +186,7 @@ class TestObservations(unittest.TestCase):
         now = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
         for extra in ({}, {"process_mb": True}, {"process_mb": 0}, {"process_mb": "9"},
                       {"started_at": "yesterday"}, {"started_at": "2026-01-02T13:00:00Z"}):
-            core = targets.core_row({"written_at": "2026-01-02T11:59:55Z", **extra},
+            core = targets.services.core_row({"written_at": "2026-01-02T11:59:55Z", **extra},
                                     "Docker", now)
             self.assertEqual(core["state"], "running", extra)
             self.assertIsNone(core["memory"], extra)
@@ -192,19 +196,19 @@ class TestObservations(unittest.TestCase):
         now = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
         runtime = {"written_at": "2026-01-02T11:58:00Z",
                    "started_at": "2026-01-02T09:30:00Z", "process_mb": 2048}
-        core = targets.core_row(runtime, "Docker", now)
+        core = targets.services.core_row(runtime, "Docker", now)
         self.assertEqual(core["state"], "stale")
         self.assertIn("2 m", core["detail"])
         self.assertIsNone(core["memory"])
         self.assertEqual(core["uptime"], "")
-        self.assertEqual(targets.core_row({"written_at": "garbage"}, "Docker", now)["state"],
+        self.assertEqual(targets.services.core_row({"written_at": "garbage"}, "Docker", now)["state"],
                          "not reporting")
 
     def test_endpoint_state(self):
-        self.assertEqual(targets.endpoint_state("")[0], "off")
-        self.assertEqual(targets.endpoint_state("file:///etc/passwd")[0], "bad")
-        with mock.patch.object(targets, "_tcp", return_value=(True, "")):
-            state, detail = targets.endpoint_state("http://127.0.0.1:8000/v3/chat")
+        self.assertEqual(targets.services.endpoint_state("")[0], "off")
+        self.assertEqual(targets.services.endpoint_state("file:///etc/passwd")[0], "bad")
+        with mock.patch.object(targets.services, "_tcp", return_value=(True, "")):
+            state, detail = targets.services.endpoint_state("http://127.0.0.1:8000/v3/chat")
         self.assertEqual(state, "reachable")
         self.assertIn("8000", detail)
 
@@ -215,21 +219,20 @@ class TestObservations(unittest.TestCase):
         os.makedirs(state)
         with open(os.path.join(base, "logs", "diykey.log"), "w") as f:
             f.write("line one\ntoken=supersecret\nline three\n")
-        out = targets.logs(state, "core", 10, environ={}, platform="darwin")
+        out = targets.services.logs(state, "core", 10, environ={}, platform="darwin")
         self.assertTrue(out["ok"])
         self.assertIn("line three", out["text"])
         self.assertNotIn("supersecret", out["text"])
 
     def test_test_path(self):
-        self.assertFalse(targets.test_path("")["ok"])
-        self.assertFalse(targets.test_path(os.path.join(self.d, "missing"))["ok"])
-        self.assertTrue(targets.test_path(self.d)["ok"])
+        self.assertFalse(targets.services.test_path("")["ok"])
+        self.assertFalse(targets.services.test_path(os.path.join(self.d, "missing"))["ok"])
+        self.assertTrue(targets.services.test_path(self.d)["ok"])
 
     def test_hours_minutes(self):
-        self.assertEqual(targets.hours_minutes(61), "1 m")
-        self.assertEqual(targets.hours_minutes(3661), "1 h 1 m")
-        self.assertEqual(targets.hours_minutes(90061), "1 d 1 h")
-
+        self.assertEqual(targets.services.hours_minutes(61), "1 m")
+        self.assertEqual(targets.services.hours_minutes(3661), "1 h 1 m")
+        self.assertEqual(targets.services.hours_minutes(90061), "1 d 1 h")
 
 
 DOCKER = {"DIYKEY_CONTAINER": "1"}
@@ -322,13 +325,13 @@ class TestApply(unittest.TestCase):
 class TestCoreReporting(unittest.TestCase):
     def test_states(self):
         now = datetime(2026, 1, 2, 12, 0, tzinfo=timezone.utc)
-        self.assertEqual(targets.core_reporting({"written_at": "2026-01-02T11:59:58.3Z"}, now),
+        self.assertEqual(targets.services.core_reporting({"written_at": "2026-01-02T11:59:58.3Z"}, now),
                          {"state": "running", "age_s": 1.7})
-        self.assertEqual(targets.core_reporting({"written_at": "2026-01-02T11:58:00Z"}, now),
+        self.assertEqual(targets.services.core_reporting({"written_at": "2026-01-02T11:58:00Z"}, now),
                          {"state": "stale", "age_s": 120.0})
-        self.assertEqual(targets.core_reporting(None, now),
+        self.assertEqual(targets.services.core_reporting(None, now),
                          {"state": "not reporting", "age_s": None})
-        self.assertEqual(targets.core_state({"written_at": "2026-01-02T11:59:30Z"}, now),
+        self.assertEqual(targets.services.core_state({"written_at": "2026-01-02T11:59:30Z"}, now),
                          ("running", 30.0))
 
 
@@ -343,14 +346,14 @@ class TestLogs(unittest.TestCase):
         os.makedirs(self.logs)
 
     def test_unknown_log(self):
-        out = targets.logs(self.state, "secrets", environ={}, platform="darwin")
+        out = targets.services.logs(self.state, "secrets", environ={}, platform="darwin")
         self.assertFalse(out["ok"])
         self.assertIn("unknown log", out["error"])
 
     def test_launchd_database_log(self):
         with open(os.path.join(self.logs, "postgres.log"), "w") as f:
             f.write("LOG:  database system is ready\ntoken=hunter2\n")
-        out = targets.logs(self.state, "database", 10, environ={}, platform="darwin")
+        out = targets.services.logs(self.state, "database", 10, environ={}, platform="darwin")
         self.assertTrue(out["ok"])
         self.assertIn("ready", out["text"])
         self.assertNotIn("hunter2", out["text"])
@@ -360,23 +363,23 @@ class TestLogs(unittest.TestCase):
         path = os.path.join(self.tmp.name, "pg.log")
         with open(path, "w") as f:
             f.write("from the wrapper\n")
-        out = targets.logs(self.state, "database", environ={"DIYKEY_PG_LOG": path},
+        out = targets.services.logs(self.state, "database", environ={"DIYKEY_PG_LOG": path},
                            platform="darwin")
         self.assertEqual(out["source"], path)
 
     def test_docker_logs_give_the_compose_command(self):
         for name, hint in (("core", "docker compose logs -f diykey"),
                            ("database", "docker compose logs -f postgres")):
-            out = targets.logs(self.state, name, environ=DOCKER, platform="linux")
+            out = targets.services.logs(self.state, name, environ=DOCKER, platform="linux")
             self.assertFalse(out["ok"], name)
             self.assertEqual(out["hint"], hint)
             self.assertTrue(out["error"])
-        out = targets.logs(self.state, "stt", environ=DOCKER, platform="linux", values={
+        out = targets.services.logs(self.state, "stt", environ=DOCKER, platform="linux", values={
             "DIYKEY_STT": "openai", "DIYKEY_STT_URL": "http://localhost:8001/v3/audio"})
         self.assertEqual(out["hint"], "docker compose logs -f stt")
 
     def test_database_off(self):
-        out = targets.logs(self.state, "database", environ={}, platform="darwin",
+        out = targets.services.logs(self.state, "database", environ={}, platform="darwin",
                            values={"DIYKEY_PG": "0"})
         self.assertFalse(out["ok"])
         self.assertIn("off", out["error"])
@@ -386,16 +389,16 @@ class TestLogs(unittest.TestCase):
         with open(path, "w") as f:
             f.write("checkpoint complete\n")
         info = _info("systemd", "diy-key.service")
-        with mock.patch.object(targets, "_PG_LOG_GLOB",
+        with mock.patch.object(targets.services, "_PG_LOG_GLOB",
                                os.path.join(self.tmp.name, "postgresql-*.log")):
-            src = targets._log_source(self.state, "database", {}, "linux", info, {})
+            src = targets.services._log_source(self.state, "database", {}, "linux", info, {})
             self.assertEqual(src, {"file": path})
             with mock.patch.object(targets.os, "access", return_value=False):
-                src = targets._log_source(self.state, "database", {}, "linux", info, {})
+                src = targets.services._log_source(self.state, "database", {}, "linux", info, {})
         self.assertEqual(src["hint"], f"sudo tail -n 100 {path}")
-        with mock.patch.object(targets, "_PG_LOG_GLOB",
+        with mock.patch.object(targets.services, "_PG_LOG_GLOB",
                                os.path.join(self.tmp.name, "none-*.log")):
-            src = targets._log_source(self.state, "database", {}, "linux", info, {})
+            src = targets.services._log_source(self.state, "database", {}, "linux", info, {})
         self.assertIn("journalctl", src["hint"])
 
     def test_journal_failure_is_not_ok(self):
@@ -403,7 +406,7 @@ class TestLogs(unittest.TestCase):
         with mock.patch.object(targets, "detect", return_value=_info("systemd", "dk.service")), \
              mock.patch.object(targets, "_which", return_value="/bin/journalctl"), \
              mock.patch.object(targets.subprocess, "run", return_value=failed):
-            out = targets.logs(self.state, "core", environ={}, platform="linux")
+            out = targets.services.logs(self.state, "core", environ={}, platform="linux")
         self.assertFalse(out["ok"])
         self.assertEqual(out["error"], "No journal files were found.")
         self.assertEqual(out["hint"], "journalctl -u dk.service")
@@ -421,11 +424,11 @@ class TestServiceActions(unittest.TestCase):
             open(os.path.join(base, "logs", name), "w").close()
 
     def _rows(self, environ, platform, values):
-        with mock.patch.object(targets, "database_state", return_value=("reachable", "x")), \
-             mock.patch.object(targets, "endpoint_state", return_value=("reachable", "x")), \
-             mock.patch.object(targets, "_service_unit_state", return_value=""):
-            targets._CACHE.clear()
-            return {row["id"]: row for row in targets.service_rows(
+        with mock.patch.object(targets.services, "database_state", return_value=("reachable", "x")), \
+             mock.patch.object(targets.services, "endpoint_state", return_value=("reachable", "x")), \
+             mock.patch.object(targets.systemd, "_service_unit_state", return_value=""):
+            targets.services._CACHE.clear()
+            return {row["id"]: row for row in targets.services.service_rows(
                 self.state, values, environ=environ, platform=platform)}
 
     def test_launchd_reads_both_logs(self):

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for the converter (scripts/model_export/run_job.py) with fake exporter scripts: no
+"""Tests for the converter (tools/model_export/run_job.py) with fake exporter scripts: no
 torch, no downloads (the fake fetch reads a file:// URL)."""
 import hashlib
 import importlib.util
@@ -14,12 +14,12 @@ import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
-_SCRIPTS = os.path.join(os.path.dirname(_ROOT), "scripts", "model_export")
-for _path in (os.path.join(_ROOT, "stage7_webui"), _SCRIPTS):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+_SCRIPTS = os.path.join(os.path.dirname(_ROOT), "tools", "model_export")
+# run_job is a tool run by path in the converter container, not part of the package.
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 
-import convert_jobs  # noqa: E402
+from diykey.library import converter  # noqa: E402
 import run_job  # noqa: E402
 
 HAS_ORT = importlib.util.find_spec("onnxruntime") is not None
@@ -173,8 +173,8 @@ class TestRunJob(unittest.TestCase):
                           "slow": exporter("slow", "export_slow.py"),
                           "killed": exporter("killed", "export_killed.py"),
                           "nothing": exporter("nothing", "export_nothing.py")}
-        convert_jobs.BY_ID.update(self.exporters)
-        self.addCleanup(lambda: [convert_jobs.BY_ID.pop(k, None) for k in self.exporters])
+        converter.BY_ID.update(self.exporters)
+        self.addCleanup(lambda: [converter.BY_ID.pop(k, None) for k in self.exporters])
 
     def converter(self):
         conv = Recording(self.jobs, self.lib, exporters=self.exporters,
@@ -184,11 +184,11 @@ class TestRunJob(unittest.TestCase):
         return conv
 
     def queue(self, exporter):
-        return convert_jobs.create(exporter, True, root=self.jobs, docker=True,
+        return converter.create(exporter, True, root=self.jobs, docker=True,
                                    environ={"DIYKEY_MODEL_LIBRARY": self.lib})["id"]
 
     def status(self, job_id):
-        return convert_jobs.read_json(os.path.join(self.jobs, job_id, "status.json"))
+        return converter.read_json(os.path.join(self.jobs, job_id, "status.json"))
 
     def log(self, job_id):
         with open(os.path.join(self.jobs, job_id, "log.txt")) as f:
@@ -210,7 +210,7 @@ class TestRunJob(unittest.TestCase):
         for _, h in conv.history:
             if h["step"] and h["step"] not in steps:
                 steps.append(h["step"])
-        self.assertEqual(steps, list(convert_jobs.STEPS))
+        self.assertEqual(steps, list(converter.STEPS))
         progress = [h["progress"] for _, h in conv.history]
         self.assertEqual(progress, sorted(progress))
 
@@ -282,7 +282,7 @@ class TestRunJob(unittest.TestCase):
         with open(pid_file) as f:
             pid = int(f.read())
         self.assertEqual(self.status(job_id)["state"], "running")
-        convert_jobs.cancel(job_id, root=self.jobs, docker=True, environ={})
+        converter.cancel(job_id, root=self.jobs, docker=True, environ={})
         runner.join(20)
         self.assertFalse(runner.is_alive())
         st = self.status(job_id)
@@ -309,7 +309,7 @@ class TestRunJob(unittest.TestCase):
 
     def test_cancelled_before_start_never_runs(self):
         job_id = self.queue("fail")
-        convert_jobs.cancel(job_id, root=self.jobs, docker=True, environ={})
+        converter.cancel(job_id, root=self.jobs, docker=True, environ={})
         self.converter().serve(once=True)
         self.assertEqual(self.status(job_id)["state"], "cancelled")
         self.assertNotIn("checking against torch", self.log(job_id))
@@ -319,7 +319,7 @@ class TestRunJob(unittest.TestCase):
         time.sleep(1.1)  # ids sort by their creation second
         second = self.queue("fail")
         os.makedirs(os.path.join(self.jobs, "20200101-000000-gone-abcdef"))
-        convert_jobs.write_json(os.path.join(self.jobs, "20200101-000000-gone-abcdef",
+        converter.write_json(os.path.join(self.jobs, "20200101-000000-gone-abcdef",
                                              "job.json"), {"exporter": "gone"})
         conv = self.converter()
         conv.serve(once=True)
@@ -334,8 +334,8 @@ class TestRunJob(unittest.TestCase):
 
     def test_recover_fails_jobs_left_running(self):
         job_id = self.queue("fail")
-        convert_jobs.write_json(os.path.join(self.jobs, job_id, "status.json"),
-                                {**convert_jobs.blank_status(), "state": "running"})
+        converter.write_json(os.path.join(self.jobs, job_id, "status.json"),
+                                {**converter.blank_status(), "state": "running"})
         os.makedirs(os.path.join(self.lib, f".convert-{job_id}"))
         self.converter().serve(once=True)
         st = self.status(job_id)
@@ -349,14 +349,14 @@ class TestRunJob(unittest.TestCase):
         self.assertFalse(other.lock())
         other._lock.close()
         conv.serve(once=True)
-        self.assertTrue(convert_jobs.converter_alive(self.jobs))
-        self.assertEqual(convert_jobs.read_heartbeat(self.jobs)["pid"], os.getpid())
+        self.assertTrue(converter.converter_alive(self.jobs))
+        self.assertEqual(converter.read_heartbeat(self.jobs)["pid"], os.getpid())
 
     def test_clip_needs_its_own_python(self):
         clip = dict(self.exporters["ok"], id="clipish", python="clip")
         self.exporters["clipish"] = clip
-        convert_jobs.BY_ID["clipish"] = clip
-        self.addCleanup(convert_jobs.BY_ID.pop, "clipish", None)
+        converter.BY_ID["clipish"] = clip
+        self.addCleanup(converter.BY_ID.pop, "clipish", None)
         job_id = self.queue("clipish")
         self.converter().serve(once=True)
         self.assertIn("--clip-python", self.status(job_id)["error"])
@@ -374,7 +374,7 @@ class TestHelpers(unittest.TestCase):
                     f.write(text)
             exp = {"id": "clip", "entry": ".", "model_name": "clip-vit-l-14", "kind": "clip",
                    "licence": "MIT", "script": "export_clip.py", "pins": {"HF_REV": "f" * 40}}
-            m = run_job.build_manifest(d, exp, convert_jobs, {"inputs": [], "outputs": []})
+            m = run_job.build_manifest(d, exp, converter, {"inputs": [], "outputs": []})
         listing = "".join(f"{hashlib.sha256(t.encode()).hexdigest()}  {n}\n"
                           for n, t in (("a.xml", "a"), ("b.bin", "bb")))
         self.assertEqual(m["sha256"], hashlib.sha256(listing.encode()).hexdigest())

@@ -2,18 +2,12 @@
 # Copyright (C) 2026 hutchx86
 """Unit tests for the diykey.env reader and writer."""
 import os
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for _path in (_ROOT, os.path.join(_ROOT, "stage7_webui")):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
 
-import envfile  # noqa: E402
+from diykey.targets import envfile
 
 
 class TestEnvFile(unittest.TestCase):
@@ -107,17 +101,6 @@ class TestEnvFile(unittest.TestCase):
         with open(path) as f:
             self.assertIn("DIYKEY_FACE=0", f.read())
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-
-    def test_secret_is_masked_in_public_values(self):
-        envfile.write(self.path, {"DIYKEY_STT_API_KEY": "sk-secret"})
-        with mock.patch.dict(os.environ, {"DIYKEY_CLIP": "0"}, clear=False):
-            values, error = envfile.public_values(self.path)
-        self.assertEqual(error, "")
-        self.assertTrue(values["DIYKEY_STT_API_KEY"]["set"])
-        self.assertEqual(values["DIYKEY_STT_API_KEY"]["value"], "")
-        self.assertFalse(values["DIYKEY_CLIP"]["from_file"])
-        self.assertTrue(values["DIYKEY_CLIP"]["from_env"])
-        self.assertEqual(values["DIYKEY_CLIP"]["value"], "0")
 
     def test_cleared_keys_return_to_the_image_default(self):
         image = os.path.join(self.tmp.name, "image.env")

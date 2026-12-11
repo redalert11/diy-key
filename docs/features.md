@@ -15,15 +15,16 @@ Each feature needs two things:
 - **In Protect**: the feature switched on for the cameras you want, in Protect's AI settings.
   Protect only sends the key work for those cameras.
 
-After changing the key's settings, restart it. After the key starts offering a new feature,
-reload Protect in the browser, so the UI shows the option.
+After changing the key's settings, restart it (Docker: `docker compose up -d`, which recreates the
+container with the new settings). After the key starts offering a new feature, reload Protect in
+the browser, so the UI shows the option.
 
 ## At a glance
 
 | Feature | What you get in Protect | Key setting |
 |---|---|---|
 | Object tags and descriptions | Tags and a short description on each event; tag search | `DIYKEY_RAM_MODEL` (`DIYKEY_RAM_PLUS_MODEL` for more tags) |
-| Second Stage Verification | Fewer false person, vehicle and animal events | `DIYKEY_RAM_MODEL`; person also needs `DIYKEY_REID_MODEL` |
+| Second Stage Verification (Protect 7.3 only) | Fewer false person, vehicle and animal events | `DIYKEY_RAM_MODEL`; `DIYKEY_PERSON_REID=0` hides person |
 | Retroactive processing | Tags for recordings made before the key was adopted | `DIYKEY_RAM_MODEL` |
 | Find Anything | Search events in plain words ("white van", "dog in the yard") | `DIYKEY_CLIP_MODEL` |
 | Person re-ID | Tap a person to find the same person in other events | `DIYKEY_REID_MODEL` |
@@ -48,6 +49,9 @@ description. Protect shows them on the event and uses them in search.
 
 ## Second Stage Verification
 
+Protect 7.4 removed this feature ("The detection confidence verification has been removed"), so
+it works only with Protect 7.3. On 7.4 the key's settings for it do nothing.
+
 The key looks again at each person, vehicle or animal a camera detects and sends Protect its
 verdict, which Protect shows as the detection's type and confidence. When the key sees the same
 kind of object, the detection keeps its type and its confidence goes up a little. The type
@@ -59,8 +63,9 @@ default 0.8); below that, or when it finds nothing, the camera's detection stand
   camera that is not on it. See [Second Stage Verification does nothing for a
   camera](#second-stage-verification-does-nothing-for-a-camera).
 - Detections from UniFi cameras trigger it.
-- **Person stays greyed out** until the key offers person re-ID (`DIYKEY_REID_MODEL`). Reload the
-  browser after starting the key with it.
+- **Person is offered by default** (`supportPersonReId`); `DIYKEY_PERSON_REID=0` hides it.
+  `DIYKEY_REID_MODEL` adds the tap-to-find vectors and is not needed for this class. Reload the
+  browser after changing it.
 - **Works when:** the key's log shows `verify <event> … claimed person -> person 0.93 …` and a
   `fastReverification … -> 200` line, and the detection's confidence in Protect goes up.
 

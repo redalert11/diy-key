@@ -97,7 +97,7 @@ Create the unit (identity is fixed at creation):
 ```bash
 cd diykey
 sudo "$HOME/diykey-venv/bin/python" core/instance_manager.py create main --parent-iface <board-nic> \
-  --mac FC:EC:DA:00:00:01 --device-id <device-id> --state-dir instances/main
+  --mac FCECDA000001 --device-id <device-id> --state-dir instances/main
 ```
 
 The unit records the interpreter that runs `create`, so use the venv's python: plain
@@ -170,6 +170,15 @@ which Protect's firmware updates then move). If the server can't be reached it r
 tries again at the next start. To choose the version yourself, set `DIYKEY_FW_VERSION` (and
 `DIYKEY_DISCOVERY_FW_VERSION` for discovery's long string) in the env file or `fw_version` in
 `diykey.cfg` before the first start; `DIYKEY_FW_LOOKUP=0` skips the lookup for offline installs.
+
+## Local web UI
+
+The console runs with the instance on `127.0.0.1:8091` by default. Set
+`DIYKEY_WEBUI_BIND=<address>` and `DIYKEY_WEBUI_ALLOW_REMOTE=1` in
+`<state-dir>/diykey.env` to reach it from the LAN. It writes that same file; **Save and
+restart** runs `systemctl restart` on the instance unit, and logs come from
+`journalctl -u <unit>`. See [`webui.md`](webui.md) for the views, the access token and the
+API.
 
 ## Verify
 

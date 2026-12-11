@@ -91,16 +91,16 @@ class TestBuildUnit(unittest.TestCase):
 
     def test_static_unit_uses_prefix(self):
         unit = instance_manager._build_unit(entry(
-            netmode="static", ip="10.0.0.50", netmask="255.255.255.0"))
-        self.assertIn("ip addr add 10.0.0.50/24 dev dk-main", unit)
+            netmode="static", ip="192.0.2.50", netmask="255.255.255.0"))
+        self.assertIn("ip addr add 192.0.2.50/24 dev dk-main", unit)
         self.assertNotIn("dhclient", unit)
 
     def test_static_with_gateway(self):
         unit = instance_manager._build_unit(entry(
-            netmode="static", ip="10.0.0.50", netmask="255.255.0.0",
-            gateway="10.0.0.1"))
-        self.assertIn("ip addr add 10.0.0.50/16 dev dk-main", unit)
-        self.assertIn("ip route add default via 10.0.0.1 dev dk-main", unit)
+            netmode="static", ip="192.0.2.50", netmask="255.255.0.0",
+            gateway="192.0.2.1"))
+        self.assertIn("ip addr add 192.0.2.50/16 dev dk-main", unit)
+        self.assertIn("ip route add default via 192.0.2.1 dev dk-main", unit)
 
     def test_paths_with_spaces_are_quoted(self):
         unit = instance_manager._build_unit(entry(state_dir="/srv/with space/x"))
@@ -180,7 +180,7 @@ class TestGuards(unittest.TestCase):
         with self.assertRaises(instance_manager.InstanceError):
             instance_manager.destroy_instance("phys")
 
-    def _destroy_with(self, state_dir):
+    def _destroy_with(self, state_dir, keep_state=False):
         os.makedirs(state_dir, exist_ok=True)
         marker = os.path.join(state_dir, "adopt_state.json")
         with open(marker, "w") as f:
@@ -189,7 +189,7 @@ class TestGuards(unittest.TestCase):
         with mock.patch.object(instance_manager, "_systemctl"), \
                 mock.patch.object(instance_manager, "_unit_path",
                                   return_value=os.path.join(self.d, "unit.service")):
-            instance_manager.destroy_instance("main")
+            instance_manager.destroy_instance("main", keep_state=keep_state)
         return marker
 
     def test_destroy_removes_owned_state(self):
@@ -199,6 +199,11 @@ class TestGuards(unittest.TestCase):
     def test_destroy_keeps_external_state(self):
         marker = self._destroy_with(os.path.join(self.d, "shared-state"))
         self.assertTrue(os.path.exists(marker))
+
+    def test_destroy_keep_state_keeps_owned_state(self):
+        marker = self._destroy_with(os.path.join(self.d, "instances", "main"), keep_state=True)
+        self.assertTrue(os.path.exists(marker))
+        self.assertNotIn("main", instance_manager._load_registry())
 
     def test_refresh_leaves_registry_guid_untouched(self):
         old = {"main": entry(guid="00000000-0000-4000-8000-000000000002")}
@@ -231,7 +236,7 @@ class TestCreateIdentity(unittest.TestCase):
         self._patches = [
             mock.patch.object(instance_manager, "_iface_exists", return_value=True),
             mock.patch.object(instance_manager, "_write_and_start_unit"),
-            mock.patch.object(instance_manager, "_get_ip_on_iface", return_value="10.0.0.9"),
+            mock.patch.object(instance_manager, "_get_ip_on_iface", return_value="192.0.2.9"),
             mock.patch.object(instance_manager.config, "load_config",
                               return_value=dict(instance_manager.config.DEFAULTS)),
         ]
@@ -253,7 +258,7 @@ class TestCreateIdentity(unittest.TestCase):
         self.assertEqual(e["device_id"], "dev-1")
         self.assertEqual(e["state_dir"], os.path.abspath(state))
         self.assertEqual(e["iface"], "dk-main")
-        self.assertEqual(e["ip"], "10.0.0.9")
+        self.assertEqual(e["ip"], "192.0.2.9")
 
     def test_fresh_identity_defaults(self):
         e = instance_manager.create_instance("two", parent_iface="eth0")

@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 import clip_embed
+import ov_session
 import ram_tagger
 from core import config
 
@@ -77,8 +78,7 @@ def _warn_once(key, msg, *args):
 
 
 def model_path(env=None):
-    env = os.environ if env is None else env
-    return os.path.expanduser((env.get("DIYKEY_PACKAGE_MODEL") or "").strip())
+    return config.model_path("DIYKEY_PACKAGE_MODEL", env, what="package detection")
 
 
 def cameras(env=None):
@@ -226,7 +226,7 @@ def snapshot(img, box):
 
 class Detector:
     """owlv2-package.onnx on onnxruntime (DIYKEY_PACKAGE_DEVICE unset or CPU) or OpenVINO
-    (CPU-OV, GPU), loaded on first use. The prompts and preprocessing come from the model's
+    (CPU-OV, GPU, NPU), loaded on first use. The prompts and preprocessing come from the model's
     metadata, written by export_owlv2.py."""
 
     def __init__(self, path, device=None):
@@ -301,7 +301,8 @@ def _openvino_runner(path, device, threads):
     model = core.read_model(path)
     fw = model.get_rt_info()["framework"] if model.has_rt_info(["framework"]) else {}
     meta = fw["diykey"].astype(str) if "diykey" in fw else "{}"
-    config = {"INFERENCE_PRECISION_HINT": "f32"}
+    npu = device.startswith("NPU")
+    config = ov_session.npu_config() if npu else {"INFERENCE_PRECISION_HINT": "f32"}
     if device == "CPU":
         config["INFERENCE_NUM_THREADS"] = threads
     elif device.startswith("GPU"):
@@ -314,7 +315,7 @@ def _openvino_runner(path, device, threads):
     def run(x):
         res = request.infer({0: x})
         return [res[o].copy() for o in outs]
-    return run, meta, f"OpenVINO {device} f32"
+    return run, meta, f"OpenVINO {device} {'f16' if npu else 'f32'}"
 
 
 _detector = None

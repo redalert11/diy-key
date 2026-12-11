@@ -334,6 +334,39 @@ class _MetricsSampler:
 _sampler = _MetricsSampler()
 
 
+# Where each reading comes from. A metric that is None on this host has no reader here, so a
+# UI can say so ("not read on this host") instead of showing it as zero or as a bare dash.
+SOURCES = {
+    "cpu.load": "/proc/stat (Linux) or host_statistics (macOS)",
+    "cpu.temperature": "the soc-thermal zone (RK3588)",
+    "gpu.load": "the Mali GPU's utilisation node (RK3588) or ioreg (macOS); "
+                "Intel and NVIDIA GPUs have no reader",
+    "gpu.temperature": "the gpu-thermal zone (RK3588)",
+    "npu.load": "/sys/kernel/debug/rknpu/load (RK3588, root only); "
+                "other NPUs have no reader",
+    "npu.temperature": "the npu-thermal zone (RK3588)",
+    "ram": "/proc/meminfo (Linux) or host_statistics (macOS)",
+    "storage": "statvfs of /",
+}
+
+
+def unread(metrics):
+    """{"gpu.load": source, ...} for each reading `metrics` lacks on this host."""
+    out = {}
+    for key, source in SOURCES.items():
+        group, _, field = key.partition(".")
+        block = metrics.get(group) if isinstance(metrics, dict) else None
+        if not isinstance(block, dict):
+            missing = True
+        elif field:
+            missing = block.get(field) is None
+        else:
+            missing = all(v is None for v in block.values())
+        if missing:
+            out[key] = source
+    return out
+
+
 def start_system_metrics_sampler():
     _sampler.start()
 

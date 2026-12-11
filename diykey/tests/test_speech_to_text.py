@@ -32,10 +32,12 @@ def _wav(path, samples):
 
 class _FakeServer(http.server.BaseHTTPRequestHandler):
     requests = []
+    auth = []
     status, reply = 200, b""
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        type(self).auth.append(self.headers.get("Authorization"))
         msg = email.parser.BytesParser().parsebytes(
             b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
         fields = {part.get_param("name", header="content-disposition"):
@@ -66,7 +68,7 @@ class TranscribeTest(unittest.TestCase):
         cls.server.server_close()
 
     def setUp(self):
-        _FakeServer.requests, _FakeServer.status = [], 200
+        _FakeServer.requests, _FakeServer.auth, _FakeServer.status = [], [], 200
         _FakeServer.reply = json.dumps({"text": " Hello there. Bye.", "segments": [
             {"text": " Hello there.", "start": 0.0, "end": 1.5},
             {"text": " Bye.", "start": 1.5, "end": 2.25}]}).encode()
@@ -97,6 +99,10 @@ class TranscribeTest(unittest.TestCase):
     def test_language_when_set(self):
         stt.transcribe(self.wav, self._env(DIYKEY_STT_LANGUAGE="de"))
         self.assertEqual(_FakeServer.requests[0][1]["language"], (None, b"de"))
+
+    def test_api_key_is_sent_as_a_bearer_token(self):
+        stt.transcribe(self.wav, self._env(DIYKEY_STT_API_KEY="sk-test"))
+        self.assertEqual(_FakeServer.auth, ["Bearer sk-test"])
 
     def test_server_error_raises(self):
         _FakeServer.status, _FakeServer.reply = 404, b'{"error": "graph not found"}'
@@ -157,7 +163,7 @@ class SettingsTest(unittest.TestCase):
     def test_enabled(self):
         self.assertTrue(stt.enabled({"DIYKEY_STT": "openai", "DIYKEY_STT_URL": self.URL}))
         self.assertTrue(stt.enabled({"DIYKEY_STT": " OpenAI ",
-                                     "DIYKEY_STT_URL": " HTTPS://stt.lan/v1/audio/transcriptions"}))
+                                     "DIYKEY_STT_URL": " HTTPS://stt.example/v1/audio/transcriptions"}))
         for value in (None, "", "0", "off", "false"):
             env = {} if value is None else {"DIYKEY_STT": value}
             self.assertFalse(stt.enabled({**env, "DIYKEY_STT_URL": self.URL}), value)
@@ -169,7 +175,7 @@ class SettingsTest(unittest.TestCase):
         self.addCleanup(stt._warned.clear)
         with self.assertLogs("diykey.stt", "WARNING") as logs:
             for url in (None, "", "  ", "127.0.0.1:8001/v3/audio/transcriptions",
-                        "ftp://stt.lan/x"):
+                        "ftp://stt.example/x"):
                 env = {"DIYKEY_STT": "openai"}
                 if url is not None:
                     env["DIYKEY_STT_URL"] = url

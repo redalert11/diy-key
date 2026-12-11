@@ -60,6 +60,8 @@ import urllib.request
 import cv2
 import numpy as np
 
+import cloud_vision
+
 log = logging.getLogger("diykey.vlm")
 
 # Firmware values (model.py resize_image / run_inference).
@@ -88,7 +90,10 @@ PROMPT = (
 _REDUNDANT = ("The image shows ", "The image depicts ",
               "The image captures ", "The image features ")
 
-RUNNERS = ("mlx", "transformers", "openai")
+# cloud: no local model, only the service and cameras chosen in the web console (cloud_vision).
+RUNNERS = ("mlx", "transformers", "openai", "cloud")
+# Kept back from a cloud request so the local model can still answer inside Protect's limit.
+LOCAL_RESERVE_S = 5
 BACKENDS = RUNNERS + ("off",)
 
 _lock = threading.Lock()        # one inference at a time
@@ -230,9 +235,12 @@ def _openai_backend(model):
             # per-occurrence frequency_penalty misspells labels that reuse description words.
             "repetition_penalty": REPETITION_PENALTY,
         }
+        headers = {"Content-Type": "application/json"}
+        api_key = (os.environ.get("DIYKEY_VLM_API_KEY") or "").strip()
+        if api_key:
+            headers["Authorization"] = "Bearer " + api_key
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"},
-                                     method="POST")
+                                     headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=timeout or summary_timeout()) as resp:
                 if resp.status != 200:
@@ -279,7 +287,17 @@ def enabled():
     return os.environ.get("DIYKEY_VLM", "off").strip().lower() in RUNNERS
 
 
-def describe(bgr, backend=None, context=None, crop_top=True, timeout=None):
+def _ask_cloud(rgb, system, prompt, camera, name, total):
+    """(text or None, seconds left for the local model)."""
+    if not cloud_vision.ready(camera):
+        return None, total
+    t0 = time.monotonic()
+    text = cloud_vision.ask(rgb, system, prompt, camera,
+                            total if name == "cloud" else total - LOCAL_RESERVE_S)
+    return text, max(1.0, total - (time.monotonic() - t0))
+
+
+def describe(bgr, backend=None, context=None, crop_top=True, timeout=None, camera=None):
     """Describe one BGR frame; None when off, unavailable or on any error.
 
     backend: an injected callable(rgb, prompt) -> str (tests), otherwise chosen
@@ -287,6 +305,7 @@ def describe(bgr, backend=None, context=None, crop_top=True, timeout=None):
     context: extra instructions appended to PROMPT for this call only (what triggered the
     event, what to ignore). crop_top: see preprocess. timeout: seconds an openai request may
     take instead of summary_timeout() (the local backends cannot be cut short).
+    camera: Protect's camera id; without one the picture never leaves the key.
     """
     try:
         name = None
@@ -299,6 +318,15 @@ def describe(bgr, backend=None, context=None, crop_top=True, timeout=None):
                 return None
         rgb = preprocess(bgr, crop_top=crop_top)
         prompt = f"{PROMPT}\n{context}" if context else PROMPT
+        if backend is None and camera:
+            total = timeout or summary_timeout()
+            text, left = _ask_cloud(rgb, SYSTEM, prompt, camera, name, total)
+            if text:
+                return postprocess(text) or None
+            if left < total:
+                timeout = left
+        if name == "cloud":
+            return None
         with _lock:
             _touch()
             if backend is None:
@@ -456,6 +484,8 @@ def attributes_unavailable(env=None):
     name = (env.get("DIYKEY_VLM") or "off").strip().lower()
     if name not in RUNNERS:
         return f"DIYKEY_VLM is {name!r} (want one of {', '.join(RUNNERS)})"
+    if name == "cloud":
+        return None
     if not (env.get("DIYKEY_VLM_MODEL") or "").strip():
         return "DIYKEY_VLM_MODEL is not set"
     if name == "openai" and not (env.get("DIYKEY_VLM_URL") or "").strip().lower().startswith(
@@ -478,7 +508,7 @@ def warn_attributes_unavailable(env=None):
 
 
 def attributes(bgr, system_prompt, user_prompt, backend=None, max_tokens=None, kind=None,
-               timeout=None):
+               timeout=None, camera=None):
     """Protect key:value labels for one object crop (BGR) using Protect's describe prompt;
     [] when off, unavailable, unparseable or on any error. backend: callable(rgb, prompt,
     system=..., max_tokens=...), unlike describe's (rgb, prompt). kind (person, vehicle, ...)
@@ -493,8 +523,16 @@ def attributes(bgr, system_prompt, user_prompt, backend=None, max_tokens=None, k
                 return []
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         kwargs = {"system": system_prompt, "max_tokens": max_tokens or ATTR_MAX_NEW_TOKENS}
+        left = min(attr_timeout(), timeout) if timeout else attr_timeout()
+        if backend is None and camera:
+            text, left = _ask_cloud(rgb, system_prompt, user_prompt, camera, name, left)
+            labels, problem = _parse_attribute_reply(text) if text else ([], "no answer")
+            if not problem:
+                return drop_vehicle_detail(labels)
+        if name == "cloud":
+            return []
         if name == "openai":
-            kwargs["timeout"] = min(attr_timeout(), timeout) if timeout else attr_timeout()
+            kwargs["timeout"] = left
         with _lock:
             _touch()
             if backend is None:
@@ -527,10 +565,10 @@ def loaded():
 def prewarm():
     """Load the configured backend in the background when it isn't loaded (an event has
     arrived after an idle unload: tagging runs first, so the summary finds it ready)."""
-    if _loaded or not enabled():
+    name = os.environ.get("DIYKEY_VLM", "off").strip().lower()
+    if _loaded or not enabled() or name == "cloud":
         return None
     _touch()  # so the idle sweep doesn't drop it again before the summary uses it
-    name = os.environ.get("DIYKEY_VLM", "off").strip().lower()
     t = threading.Thread(target=_get_backend,
                          args=(name, os.environ.get("DIYKEY_VLM_MODEL", "")),
                          daemon=True, name="diykey-vlm-prewarm")

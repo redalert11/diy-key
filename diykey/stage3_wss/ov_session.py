@@ -9,6 +9,20 @@ import os
 import threading
 
 log = logging.getLogger("diykey.ov")
+# Set by ucp4_client to <state dir>/openvino-cache; None compiles without a cache.
+CACHE_DIR = None
+
+
+def npu_config():
+    """The NPU runs f16 only: an f32 hint makes the compile fail. RAM++ takes over a minute to
+    compile for it, hence the cache."""
+    return {"CACHE_DIR": CACHE_DIR} if CACHE_DIR else {}
+
+
+def execution_devices(compiled):
+    """EXECUTION_DEVICES as a list: the NPU plugin gives a plain string."""
+    used = compiled.get_property("EXECUTION_DEVICES")
+    return [used] if isinstance(used, str) else list(used)
 
 
 def session(path, providers):
@@ -61,6 +75,8 @@ class OpenVinoSession:
             supported = core.get_property(device, "SUPPORTED_PROPERTIES")
             config = {k: "LOW" for k in ("GPU_QUEUE_PRIORITY", "GPU_QUEUE_THROTTLE")
                       if k in supported}
+        elif kind == "NPU":
+            config = npu_config()
         self._model = core.compile_model(model, device, config)
         self._inputs = [_Input(p.get_any_name(), [d.get_length() if d.is_static else None
                                                   for d in p.get_partial_shape()])
@@ -68,11 +84,13 @@ class OpenVinoSession:
         self._providers = [f"OpenVINO:{device}"]
         # An InferRequest is not safe to share, and detect() runs on several task threads.
         self._local = threading.local()
-        used = list(self._model.get_property("EXECUTION_DEVICES"))
+        used = execution_devices(self._model)
+        precision = self._model.get_property("INFERENCE_PRECISION_HINT")
+        # A model loaded from CACHE_DIR can report the hint as a str, a fresh compile as a Type.
+        precision = precision if isinstance(precision, str) else precision.to_string()
         self.description = "%s (%s, %s%s)" % (
             ",".join(used), core.get_property(used[0], "FULL_DEVICE_NAME"),
-            self._model.get_property("INFERENCE_PRECISION_HINT").to_string(),
-            "".join(f", {k}={v}" for k, v in config.items()))
+            precision, "".join(f", {k}={v}" for k, v in config.items() if k != "CACHE_DIR"))
 
     def get_inputs(self):
         return self._inputs

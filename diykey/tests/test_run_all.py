@@ -2,6 +2,7 @@
 # Copyright (C) 2026 hutchx86
 """Unit tests for run_all.py's stage wiring (no child processes are started)."""
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -20,7 +21,7 @@ class TestStageWiring(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(self.d, True))
 
-    def _run(self, argv):
+    def _run(self, argv, env=None, make_proc=None, sleep=None):
         proc = mock.MagicMock()
         proc.pid = 1234
         proc.poll.return_value = 1  # triggers one supervised-exit pass
@@ -28,18 +29,25 @@ class TestStageWiring(unittest.TestCase):
         # Tests without --mac derive one from the interface. On macOS that runs networksetup
         # through subprocess.run, which would hit the patched Popen below and crash
         # unpacking its MagicMock communicate(); stub the interface MAC instead.
-        with mock.patch.object(run_all.os, "geteuid", return_value=0), \
+        base_env = {
+            "DIY_ORCHESTRATOR_KEY": "",
+            "DIYKEY_ORCHESTRATOR": "1",
+            "DIYKEY_WEBUI": "1",
+        }
+        base_env.update(env or {})
+        with mock.patch.dict(os.environ, base_env, clear=False), \
+                mock.patch.object(run_all.os, "geteuid", return_value=0), \
                 mock.patch.object(run_all.config, "load_config_and_logging",
                                   return_value=dict(run_all.config.DEFAULTS)), \
-                mock.patch.object(run_all.config, "resolve_ip", return_value="10.9.9.9"), \
+                mock.patch.object(run_all.config, "resolve_ip", return_value="192.0.2.10"), \
                 mock.patch.object(run_all.config, "_iface_mac", return_value="AABBCCDDEEFF"), \
                 mock.patch.object(run_all.fw_release, "settle_fw_version") as settle, \
                 mock.patch.object(run_all.subprocess, "Popen", return_value=proc) as popen, \
-                mock.patch.object(run_all.time, "sleep"), \
+                mock.patch.object(run_all.time, "sleep", side_effect=sleep), \
                 mock.patch.object(run_all.sys, "argv", ["run_all.py", *argv]):
             def start(*_args, **_kwargs):
                 self.assertTrue(settle.called)
-                return proc
+                return make_proc(_args[0]) if make_proc else proc
 
             popen.side_effect = start
             rc = run_all.main()
@@ -49,18 +57,19 @@ class TestStageWiring(unittest.TestCase):
 
     def test_all_stages_share_identity_and_state(self):
         rc, cmds = self._run(["--iface", "eth0",
-                             "--mac", "FC:EC:DA:00:00:01", "--device-id", "dev-1",
+                             "--mac", "fixture-mac", "--device-id", "dev-1",
                              "--hostname", "diy-key-test"])
         self.assertEqual(rc, 1)  # the fake child "exits", so supervision stops
         names = [os.path.basename(c[1]) for c in cmds]
         self.assertEqual(names, ["beacon.py", "adopt_http.py", "ucp4_client.py",
-                                 "model_server.py", "server.py"])
+                                 "model_server.py", "server.py", "reporter.py",
+                                 "webui.py"])
         by_name = dict(zip(names, cmds))
         for stage in ("beacon.py", "adopt_http.py", "ucp4_client.py"):
             args = by_name[stage]
             self.assertIn("--state-dir", args)
             self.assertEqual(args[args.index("--state-dir") + 1], self.d)
-            self.assertEqual(args[args.index("--mac") + 1], "FC:EC:DA:00:00:01")
+            self.assertEqual(args[args.index("--mac") + 1], "fixture-mac")
             self.assertIn("--iface", args)
 
         # gRPC and the model server do not take --state-dir.
@@ -74,10 +83,89 @@ class TestStageWiring(unittest.TestCase):
         mac = wss[wss.index("--mac") + 1].replace(":", "").upper()
         self.assertEqual(mac, run_all.config.UBNT_OUI + "DDEEFF")
 
+    def test_hangup_restarts_in_place_with_the_original_environment(self):
+        env_file = os.path.join(self.d, "diykey.env")
+        with open(env_file, "w") as f:
+            f.write("DIYKEY_FACE_MIN_PX=64\n")
+        seen = {}
+
+        def running(_argv):
+            seen["env"] = os.environ.get("DIYKEY_FACE_MIN_PX")
+            proc = mock.MagicMock(pid=1234)
+            proc.poll.return_value = None
+            return proc
+
+        def hang_up(_seconds):
+            os.kill(os.getpid(), signal.SIGHUP)
+
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        with mock.patch.object(run_all.os, "execve", side_effect=SystemExit) as execve, \
+                self.assertRaises(SystemExit):
+            self._run(["--iface", "eth0"], make_proc=running, sleep=hang_up,
+                      env={"DIYKEY_CONTAINER": "1", "DIYKEY_ENV_FILE": env_file,
+                           "DIYKEY_FACE_MIN_PX": "40"})
+        self.assertEqual(seen["env"], "64")
+        self.assertEqual(execve.call_args.args[2]["DIYKEY_FACE_MIN_PX"], "40")
+        self.assertNotIn("DIYKEY_SUPERVISOR_PID", execve.call_args.args[2])
+
     def test_skip_grpc(self):
         _, cmds = self._run(["--iface", "eth0", "--skip-grpc"])
         names = [os.path.basename(c[1]) for c in cmds]
         self.assertNotIn("server.py", names)
+        self.assertIn("reporter.py", names)
+        self.assertIn("webui.py", names)
+
+    def test_reporter_and_webui_start_by_default(self):
+        _, cmds = self._run(["--iface", "eth0", "--skip-grpc",
+                             "--device-id", "dev-1", "--hostname", "diy-key-test"])
+        by_name = {os.path.basename(c[1]): c for c in cmds}
+        for name in ("reporter.py", "webui.py"):
+            self.assertIn(name, by_name)
+            args = by_name[name]
+            self.assertEqual(args[args.index("--state-dir") + 1], self.d)
+            self.assertEqual(args[args.index("--device-id") + 1], "dev-1")
+            self.assertEqual(args[args.index("--hostname") + 1], "diy-key-test")
+            self.assertNotIn("--mac", args)
+        self.assertIn("--bind-ip", by_name["reporter.py"])
+
+    def test_reporter_exit_keeps_the_device_running(self):
+        procs = {}
+
+        def make_proc(cmd):
+            p = mock.MagicMock()
+            p.pid = len(procs) + 100
+            name = os.path.basename(cmd[1])
+            p.poll.return_value = 1 if name == "reporter.py" else None
+            procs[name] = p
+            return p
+
+        ticks = iter([None, None, KeyboardInterrupt()])
+
+        def sleep(_):
+            tick = next(ticks)
+            if tick:
+                raise tick
+
+        rc, _ = self._run(["--iface", "eth0", "--skip-grpc"], make_proc=make_proc,
+                          sleep=sleep)
+        self.assertEqual(rc, 0)  # stopped by Ctrl-C, not by the reporter's exit
+        procs["ucp4_client.py"].terminate.assert_called_once()
+        procs["reporter.py"].terminate.assert_not_called()
+
+    def test_reporter_can_be_disabled(self):
+        _, cmds = self._run(["--iface", "eth0", "--skip-grpc"],
+                            env={"DIYKEY_ORCHESTRATOR": "0"})
+        names = [os.path.basename(c[1]) for c in cmds]
+        self.assertNotIn("reporter.py", names)
+        self.assertIn("webui.py", names)
+
+    def test_webui_can_be_disabled(self):
+        _, cmds = self._run(["--iface", "eth0", "--skip-grpc"],
+                            env={"DIYKEY_WEBUI": "0"})
+        names = [os.path.basename(c[1]) for c in cmds]
+        self.assertIn("reporter.py", names)
+        self.assertNotIn("webui.py", names)
 
     def test_fallback_from_cli(self):
         _, cmds = self._run(["--iface", "eth0", "--skip-grpc",

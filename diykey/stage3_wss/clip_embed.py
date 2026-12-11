@@ -36,6 +36,8 @@ import threading
 import cv2
 import numpy as np
 
+import ov_session
+
 log = logging.getLogger("diykey.clip")
 
 MODEL_NAME = "clip-ViT-L-14"
@@ -60,8 +62,14 @@ def enabled(env=None):
     env = os.environ if env is None else env
     value = env.get("DIYKEY_CLIP")
     if value is None:
-        return bool((env.get("DIYKEY_CLIP_MODEL") or "").strip())
+        return bool(model_path(env))
     return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def model_path(env=None):
+    """DIYKEY_CLIP_MODEL, the OpenVINO export; "" when unset or 0/off."""
+    from core import config
+    return config.model_path("DIYKEY_CLIP_MODEL", env, what="CLIP's OpenVINO model")
 
 
 def fp16_wanted(device):
@@ -184,7 +192,7 @@ class OpenVinoClip:
             encoders[name] = (compiled.create_infer_request(), port,
                               port.get_element_type().to_dtype(), compiled.output(tower["output"]))
         self._encoders = encoders
-        used = list(compiled.get_property("EXECUTION_DEVICES"))
+        used = ov_session.execution_devices(compiled)
         precision = compiled.get_property("INFERENCE_PRECISION_HINT")
         # A GPU model loaded from CACHE_DIR reports the hint as a str, a fresh compile as a Type.
         precision = precision if isinstance(precision, str) else precision.to_string()
@@ -231,7 +239,7 @@ def _load():
             _model = None
         if _model is None:
             _model_key = key
-            path = os.path.expanduser((os.environ.get("DIYKEY_CLIP_MODEL") or "").strip())
+            path = model_path()
             if path:
                 _model = _load_openvino(path)
                 if _model:

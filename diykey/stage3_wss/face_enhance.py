@@ -325,6 +325,18 @@ def restore(session, img_bgr, landmarks, scale):
     return np.clip(out.round(), 0, 255).astype(np.uint8)
 
 
+def warm_up():
+    """Load GFPGAN and the face detector now. Raises when either is missing: enhance() then
+    quietly returns the original, so a start-up check that only calls it can't tell."""
+    global _last_used
+    with _lock:
+        _last_used = time.monotonic()
+        if _load_session() is None:
+            raise RuntimeError(f"no usable model at {ENV_MODEL}={_model_key()[0]!r}")
+        if _load_detector() is None:
+            raise RuntimeError("no face detector")
+
+
 def enhance(jpeg_bytes, session=None, detector=None):
     """Return enhanced JPEG bytes, or ``jpeg_bytes`` unchanged on any failure or when no face
     landmarks are found (the firmware's upload-the-original fallback)."""

@@ -450,7 +450,9 @@ def plus_filter(plus_tags, object_type):
 
 class RamTagger:
     def __init__(self, model_path, conf=0.35, iou=0.5, plus_path=None):
-        plus_path = plus_path if plus_path is not None else os.environ.get("DIYKEY_RAM_PLUS_MODEL")
+        if plus_path is None:
+            from core import config
+            plus_path = config.model_path("DIYKEY_RAM_PLUS_MODEL", what="RAM++")
         self.plus = RamPlus(plus_path) if plus_path else None
         self.session = ov_session.session(model_path, ["CPUExecutionProvider"])
         inp = self.session.get_inputs()[0]

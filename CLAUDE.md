@@ -47,6 +47,10 @@ only: no vendor code or binaries in the repo, no console modification.
 | `stage3_wss/lpr.py` | Licence-plate reads for the LPR result |
 | `stage3_wss/reid_model.py` | Person re-ID vectors (OSNet-AIN) |
 | `stage3_wss/system_stats.py` | Hardware stats for the `systemMetrics` RPC |
+| `stage3_wss/runtime_snapshot.py` | Cross-process `runtime.json` for the orchestrator reporter |
+| `stage6_orchestrator/settings.py` | File-backed orchestrator settings (`orchestrator.json`) and reporter status |
+| `stage6_orchestrator/reporter.py` | diy-orchestrator report and control child (always on; idles until configured) |
+| `stage7_webui/webui.py` | Local management UI and orchestrator configuration form (`127.0.0.1:8091`) |
 | `stage3_wss/clip_fetch.py` | Fetch task clips (as MP4) / images from the console, grab frames |
 | `stage3_wss/ram_tagger.py` | COCO ONNX detector → Protect RAM tags, descriptions, per-object `thumbnailTags` |
 | `stage3_wss/second_verifier.py` | Second Stage Verification (`RequestAI` → `second_verifier_mlabel`) |
@@ -84,7 +88,9 @@ only: no vendor code or binaries in the repo, no console modification.
   Inputs are console URLs fetched with the device cert + `x-ident`/`x-type`/`x-sysid` headers.
 - **`speechToText`**: `reqUrl` is an audio-only MP4 export of the event window; the result POST
   `{camera, event, stt: [{startMs, endMs, text}]}` carries **epoch ms** (captions show while
-  start ≤ wall clock ≤ end). `getInfo.featureFlags.supportTts` is the speech-to-text flag.
+  start ≤ wall clock ≤ end). The speech-to-text flag is `getInfo.featureFlags.supportTts` on
+  7.3; 7.4.114 reads `supportStt` and sets a missing one to on (its getInfo handler), so the
+  key sends both.
 - **Deep Analysis session search** (7.3.74) is a separate space: `NL_PARSE {model:
   "multilingual-e5-small"}` must answer that `model` with a 384-d `txtEmbed`, and sessions need
   a 384-d `descEmbedding`. With `featureFlags.deepUnderstandingHybridRerank` (default true) it
@@ -119,7 +125,9 @@ only: no vendor code or binaries in the repo, no console modification.
   only for a camera on the AI Key's reverification list (all cameras, or the camera listed) and
   silently skips any other. Confirmed live (7.3.74): UniFi cameras trigger it, people were
   confirmed with a small confidence bump. Protect overwrites the detection's type/confidence
-  with the verdict (`saveReverification`) and never deletes it.
+  with the verdict (`saveReverification`) and never deletes it. **Protect 7.4.114 removed it**:
+  no `second_verifier_mlabel` call or reverification route in its service.js, and its getInfo
+  handler deletes `featureFlags.supportSecondVerify`.
 
 ## Traps
 

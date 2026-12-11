@@ -10,7 +10,7 @@ and passed to every stage so they cannot disagree.
 
 Usage:
   sudo python3 run_all.py --iface eth0
-  sudo python3 run_all.py --state-dir instances/main --mac FC:EC:DA:00:00:01
+  sudo python3 run_all.py --state-dir instances/main --mac <mac>
 """
 import argparse
 import os
@@ -26,6 +26,24 @@ if _THIS_DIR not in sys.path:
 from core import config, fw_release  # noqa: E402
 
 HERE = _THIS_DIR
+
+
+def _reload_settings():
+    """In a container, take the console's settings from the mounted diykey.env on every start."""
+    sys.path.insert(0, os.path.join(HERE, "stage7_webui"))
+    import envfile
+    import targets
+    path = targets.mounted_env_file(os.environ)
+    if not path:
+        return
+    changes = envfile.container_changes(os.environ, path)
+    for key, value in changes.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    if changes:
+        print(f"Settings from {path}: {', '.join(sorted(changes))}")
 
 
 def _stop_all(procs):
@@ -48,6 +66,11 @@ def _stop_all(procs):
 
 
 def main():
+    started_with = dict(os.environ)
+    _reload_settings()
+    # The web UI signals this process to restart the key; a child that finds another parent
+    # (a stage run by hand) must not.
+    os.environ["DIYKEY_SUPERVISOR_PID"] = str(os.getpid())
     cfg = config.load_config_and_logging(sys.argv[1:])
     ap = argparse.ArgumentParser(description=__doc__)
     config.add_common_flags(ap)
@@ -145,24 +168,60 @@ def main():
             procs.append(subprocess.Popen(stage(
                 "stage2_grpc/server.py", *net_identity, "--hostname", args.hostname)))
 
-    print(f"Started {len(procs)} components. Ctrl-C to stop all.")
+    # The reporter and the web UI are optional: their exit is logged and the
+    # emulated device keeps running, so an orchestrator problem never takes it down.
+    optional = []
+    if os.environ.get("DIYKEY_ORCHESTRATOR", "1") != "0":
+        optional.append(subprocess.Popen(stage(
+            "stage6_orchestrator/reporter.py",
+            "--state-dir", args.state_dir,
+            "--bind-ip", args.bind_ip,
+            "--hostname", args.hostname,
+            "--device-id", args.device_id)))
+    else:
+        print("Orchestrator reporter disabled (DIYKEY_ORCHESTRATOR=0)")
+
+    if os.environ.get("DIYKEY_WEBUI", "1") != "0":
+        optional.append(subprocess.Popen(stage(
+            "stage7_webui/webui.py",
+            "--state-dir", args.state_dir,
+            "--hostname", args.hostname,
+            "--device-id", args.device_id)))
+    else:
+        print("Web UI disabled (DIYKEY_WEBUI=0)")
+
+    print(f"Started {len(procs) + len(optional)} components. Ctrl-C to stop all.")
 
     def _on_term(*_):
         raise KeyboardInterrupt
 
+    restart = []
+    signal.signal(signal.SIGHUP, lambda *_: restart.append(True))
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     try:
         while True:
+            if restart:
+                print("Restarting every component with the saved settings")
+                _stop_all(procs + optional)
+                sys.stdout.flush()
+                # Same process, so this works whatever the container's restart policy is.
+                os.execve(sys.executable, [sys.executable, os.path.abspath(__file__),
+                                           *sys.argv[1:]], started_with)
             for p in procs:
                 rc = p.poll()
                 if rc is not None:
                     print(f"Component {p.pid} exited rc={rc}; stopping the rest")
-                    _stop_all(procs)
+                    _stop_all(procs + optional)
                     return 1
+            for p in list(optional):
+                rc = p.poll()
+                if rc is not None:
+                    print(f"Optional component {p.pid} exited rc={rc}; continuing")
+                    optional.remove(p)
             time.sleep(1)
     except KeyboardInterrupt:
-        _stop_all(procs)
+        _stop_all(procs + optional)
         return 0
 
 

@@ -188,6 +188,12 @@ Reading the page needs nothing. Changing anything, restarting and reading logs
 need the access token: `DIYKEY_WEBUI_TOKEN`, or the contents of
 `<state-dir>/webui-token` (created `0600` on first start).
 
+Before you unlock, the page leaves out what you typed or signed in with: camera
+names (cameras show their Protect IDs), the ChatGPT account's email, the
+address of another AI service, and the text of Find Anything searches in the
+activity list. Everything else is shown. Once the tab is unlocked, the page
+shows them too.
+
 A small dialog asks for it at your first change. The token is kept in that
 browser tab only (its session storage) and never written into the page. The
 open-lock button in the header shows the tab is unlocked; click it to lock the
@@ -233,8 +239,8 @@ The page uses these; they are also usable from a script with the same headers.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/status` | instance, metrics, modules, services, activity, models, jobs, attention |
-| GET | `/api/activity?caps=faces&failed=1&limit=40` | newest-first tasks of those kinds from the whole task file |
+| GET | `/api/status` | instance, metrics, modules, services, activity, models, jobs, attention; full detail with `X-UI-Token` |
+| GET | `/api/activity?caps=faces&failed=1&limit=40` | newest-first tasks of those kinds from the whole task file; search text with `X-UI-Token` |
 | GET | `/api/logs?name=core&lines=200` | log tail (`core`, `database`, `vlm`, `stt`); needs `X-UI-Token` |
 | POST | `/api/env` | `{"values": {...}, "restart": false}` |
 | POST | `/api/env/preview` | the same `values`: `{"lines", "effects", "errors"}`; writes nothing |
@@ -257,7 +263,9 @@ The page uses these; they are also usable from a script with the same headers.
 | POST | `/api/convert/cancel` | `{"id": ...}` |
 
 Writes need `X-CSRF-Token` from the page's `<meta name="csrf">` and the access
-token in `X-UI-Token`. The preview needs only `X-CSRF-Token`. A blank secret
+token in `X-UI-Token`. Without a valid `X-UI-Token`, `/api/status` and
+`/api/activity` answer with `"redacted": true` and the details in
+[The access token](#the-access-token) left empty. The preview needs only `X-CSRF-Token`. A blank secret
 field keeps the stored value; JSON `null` clears it. Errors come back as
 `{"ok": false, "error": "...", "hint": "..."}` with a 4xx status; `hint`, when
 present, is the command to run on the host instead.

@@ -16,7 +16,7 @@
 #             diykey's /var/run/postgresql socket, over which diy-key applies the password
 #             Protect rotates to.
 #
-#   cp .env.example .env && cp diykey.env.example diykey.env   # then edit both
+#   cp .env.example .env && install -m 600 diykey.env.example diykey.env   # then edit both
 #   openssl rand -hex 24 > pg_superuser.secret
 #   docker compose up -d --build
 #

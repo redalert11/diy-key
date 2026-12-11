@@ -149,6 +149,15 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(env_schema.validate("DIYKEY_STT_URL", "http://127.0.0.1:8001/x"),
                          ("http://127.0.0.1:8001/x", ""))
         self.assertIn("http", env_schema.validate("DIYKEY_STT_URL", "file:///etc/passwd")[1])
+        # Pictures, audio and the bearer cross the internet only over TLS.
+        for url in ("http://127.0.0.1:8001/x", "http://192.168.1.5:8000/v1", "http://ovms-vlm:8000/v3",
+                    "http://box.lan/v1", "http://[::1]:8000/v1", "https://api.example.com/v1"):
+            self.assertEqual(env_schema.validate("DIYKEY_VLM_URL", url), (url, ""), url)
+        for url in ("http://api.example.com/v1", "http://8.8.8.8/v1"):
+            self.assertIn("https://", env_schema.validate("DIYKEY_VLM_URL", url)[1], url)
+            self.assertIn("https://", env_schema.validate("DIYKEY_STT_URL", url)[1], url)
+        for url in ("https://u:p@api.example.com/v1", "https://:p@api.example.com/v1", "http://"):
+            self.assertIsNone(env_schema.validate("DIYKEY_STT_URL", url)[0], url)
         self.assertEqual(env_schema.validate("DIYKEY_STT_API_KEY", "sk-abc_123"),
                          ("sk-abc_123", ""))
         self.assertIn("token", env_schema.validate("DIYKEY_STT_API_KEY", "a b")[1])

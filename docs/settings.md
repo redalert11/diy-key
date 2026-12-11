@@ -18,7 +18,7 @@ Keep these stable once adopted: a new MAC or device ID is a new AI Key to Protec
 | `DIYKEY_MAC` | `FCECDA000001` | Linux, macOS | Ubiquiti OUI FC:EC:DA plus three bytes of your choice, unique on the LAN. |
 | `DIYKEY_DEVICE_ID` | `00000000-0000-4000-8000-000000000001` | Linux, macOS | A UUID; `uuidgen` makes one. |
 | `DIYKEY_HOSTNAME` | `diy-key` | Linux, macOS |  |
-| `DIYKEY_STATE_DIR` |  | Linux, macOS | Where adoption state lives. Linux: /var/lib/diy-key/<instance>; macOS: the instance's state/ folder. Set it only to use another folder. |
+| `DIYKEY_STATE_DIR` |  | macOS | Where adoption state lives: the instance's state/ folder. Set it only to use another folder. |
 | `DIYKEY_SYSID` | `0xa5f0` | all | The sysid Protect sees. The AI Key's is 0xa5f0. |
 | `DIYKEY_PLATFORM` | `UP-AI-KEY` | all | The model string in ucp4 headers and getInfo. |
 | `DIYKEY_DISCOVERY_PLATFORM` |  | all | The platform in discovery packets, when it differs. |
@@ -194,7 +194,7 @@ Everything is on by default, like the firmware; set a key to 0/off to hide that 
 |---|---|---|---|
 | `DIYKEY_VLM` **console** | `mlx` | all | mlx, transformers, openai or cloud. Unset still advertises AI Summary with no model; off/0 hides it. The orchestrator can't change it. |
 | `DIYKEY_VLM_MODEL` **console** | `mlx-community/<SmolVLM2 or Qwen3-VL-2B repo>` | all | An mlx-community repo for mlx, a local folder for transformers, the server's model name for openai. |
-| `DIYKEY_VLM_URL` **console** | `http://127.0.0.1:8000/v3/chat/completions` | all | openai: the full chat-completions URL. The orchestrator can't change it. |
+| `DIYKEY_VLM_URL` **console** | `http://127.0.0.1:8000/v3/chat/completions` | all | openai: the full chat-completions URL. Plain http:// only for a host on your own network. The orchestrator can't change it. |
 | `DIYKEY_VLM_API_KEY` **console** |  | all | openai: bearer token (stored 0600 in this file). The orchestrator can't change it. |
 | `DIYKEY_VLM_TIMEOUT` **console** | `14` | all | openai: seconds one summary request may take. |
 | `DIYKEY_VLM_QUEUE` **console** | `0` | all | 0 writes summaries on the main task worker (default: own queue). |
@@ -231,10 +231,10 @@ Off by default.
 | Setting | Example | Runtimes | What it does |
 |---|---|---|---|
 | `DIYKEY_STT` **console** | `openai` | all | Sends each speech event's audio to a Whisper server with an OpenAI-compatible endpoint. It writes what people say near the cameras into the console's database. The orchestrator can't change it. |
-| `DIYKEY_STT_URL` **console** | `http://127.0.0.1:8001/v3/audio/transcriptions` | all | Full URL, e.g. http://127.0.0.1:8001/v3/audio/transcriptions. The orchestrator can't change it. |
+| `DIYKEY_STT_URL` **console** | `http://127.0.0.1:8001/v3/audio/transcriptions` | all | The transcription URL. Plain http:// only for a host on your own network. The orchestrator can't change it. |
 | `DIYKEY_STT_MODEL` **console** | `whisper` | all |  |
 | `DIYKEY_STT_API_KEY` **console** |  | all | Bearer token (stored 0600 in this file). The orchestrator can't change it. |
-| `DIYKEY_STT_CAMERAS` **console** | `<camera id>,<camera id>` | all | Only these cameras (Protect's ids); others are refused before any audio is fetched. |
+| `DIYKEY_STT_CAMERAS` **console** | `<camera id>,<camera id>` | all | Only these cameras (Protect's ids); others are refused before any audio is fetched. Empty means every camera. The orchestrator can't change it. |
 | `DIYKEY_STT_LANGUAGE` **console** | `en` | all | Fixed language; unset = detected. |
 
 ## Person re-ID

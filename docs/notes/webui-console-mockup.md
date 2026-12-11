@@ -4,6 +4,10 @@
 Superseded: the console described here is implemented; see [`webui.md`](../webui.md). This
 page records the original assessment and the per-feature mapping.
 
+This is a historical design note. It names paths from before 2.0 (`diykey/stage3_wss/`,
+`stage5_faceid/`, `stage7_webui/`, `scripts/`, `docker/`); the current layout is in
+[spec.md](../spec.md).
+
 Source: <https://claude.ai/artifact/NrzpJJAX9pCz2eGzmQfVRR#activity>, read 2026-12-05. It is a
 single-file prototype with example data. Its module table and compose file names match this
 repo's Docker deployment, not the Orange Pi/systemd install.

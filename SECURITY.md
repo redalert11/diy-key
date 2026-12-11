@@ -11,7 +11,7 @@ Report it privately, not in a public issue: on the repository's **Security** tab
 you can, and whether the issue also affects a real AI Key. Leave out your console's name,
 addresses and any camera footage or event text.
 
-Fixes go into `main`. The `v1-pre-refactor` branch, kept for Protect 7.3, doesn't get them.
+Fixes go into `main`. The `v1` branch, kept for Protect 7.3, doesn't get them.
 
 ## What to keep in mind
 

@@ -437,6 +437,46 @@ class TestHTTP(unittest.TestCase):
         self.assertEqual([e["kind"] for e in events], ["enhanceImage"])
         self.assertEqual(len(json.loads(self._get("/api/activity?limit=500")[1])["events"]), 41)
 
+    def _private_details(self):
+        from diykey.ai.cloud import chatgpt_auth, consent
+        from diykey.webui import cameras
+        cameras.rename(self.d, "cam1", "Back garden")
+        consent.update(self.d, {"other": {"url": "https://ai.example/v1", "model": "m"}})
+        with open(os.path.join(self.d, chatgpt_auth.FILE_NAME), "w") as f:
+            json.dump({"refresh_token": "r", "email": "someone@example.com"}, f)
+        activity.record(self.d, "NL_PARSE", capability_name="search", detail="red car at the gate")
+        activity.record(self.d, "recognizeKeyFrames", camera="cam1", detail="person")
+
+    def test_status_without_the_token_leaves_out_private_details(self):
+        self._private_details()
+        for headers in ({}, {"X-UI-Token": "wrong"}):
+            _, raw = self._get_headers("/api/status", headers)
+            for text in (b"Back garden", b"someone@example.com", b"ai.example/v1", b"red car"):
+                self.assertNotIn(text, raw)
+            out = json.loads(raw)
+            self.assertTrue(out["redacted"])
+            self.assertEqual([c["id"] for c in out["cameras"]], ["cam1"])
+            self.assertEqual(out["cameras"][0]["name"], "")
+            self.assertTrue(out["cloud"]["chatgpt"]["signed_in"])
+            self.assertTrue(out["cloud"]["other"]["connected"])
+            events = out["activity"]["events"]
+            self.assertEqual([e["detail"] for e in events], ["person", ""])
+            _, raw = self._get_headers("/api/activity?caps=search", headers)
+            self.assertNotIn(b"red car", raw)
+            self.assertTrue(json.loads(raw)["redacted"])
+
+    def test_status_with_the_token_has_every_detail(self):
+        self._private_details()
+        headers = {"X-UI-Token": self.ui_token}
+        out = json.loads(self._get_headers("/api/status", headers)[1])
+        self.assertFalse(out["redacted"])
+        self.assertEqual(out["cameras"][0]["name"], "Back garden")
+        self.assertEqual(out["cloud"]["chatgpt"]["email"], "someone@example.com")
+        self.assertEqual(out["cloud"]["other"]["url"], "https://ai.example/v1")
+        self.assertEqual(out["activity"]["events"][1]["detail"], "red car at the gate")
+        out = json.loads(self._get_headers("/api/activity?caps=search", headers)[1])
+        self.assertEqual(out["events"][0]["detail"], "red car at the gate")
+
     def test_fonts_come_from_the_key(self):
         req = request.Request(self.base + "/fonts/Geist.woff2")
         with request.urlopen(req, timeout=5) as r:

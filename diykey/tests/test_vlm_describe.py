@@ -136,12 +136,25 @@ class ContextTest(unittest.TestCase):
 class _FakeChat(http.server.BaseHTTPRequestHandler):
     requests = []
     auth = []
-    status, reply, delay = 200, b"", 0.0
+    status, reply, delay, location = 200, b"", 0.0, ""
+
+    def do_GET(self):
+        type(self).requests.append((self.path, None, None))
+        type(self).auth.append(self.headers.get("Authorization"))
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         type(self).requests.append((self.path, self.headers.get("Content-Type"), json.loads(body)))
         type(self).auth.append(self.headers.get("Authorization"))
+        if self.location:
+            self.send_response(302)
+            self.send_header("Location", self.location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         time.sleep(self.delay)
         try:
             self.send_response(self.status)
@@ -177,7 +190,7 @@ class OpenAIBackendTest(unittest.TestCase):
     def setUp(self):
         _FakeChat.requests = []
         _FakeChat.auth = []
-        _FakeChat.status, _FakeChat.delay = 200, 0.0
+        _FakeChat.status, _FakeChat.delay, _FakeChat.location = 200, 0.0, ""
         _FakeChat.reply = _chat_reply("a man at the door")
         vd._loaded.clear()
         vd._failed.clear()
@@ -194,6 +207,12 @@ class OpenAIBackendTest(unittest.TestCase):
             self.assertIsNone(vd.describe(_frame(640, 480)))
         self.assertEqual(len(logs.records), 1, logs.output)
         return logs.output[0]
+
+    def test_a_redirect_is_not_followed(self):
+        # urllib would follow it with the bearer token attached.
+        _FakeChat.location = "/elsewhere"
+        self.assertIn("302", self._describe_fails(DIYKEY_VLM_API_KEY="sk-test"))
+        self.assertEqual([path for path, _, _ in _FakeChat.requests], ["/v3/chat/completions"])
 
     def test_success_sends_prompt_and_bounded_jpeg(self):
         with self._env():

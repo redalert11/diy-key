@@ -25,7 +25,7 @@ What it is not:
 
 Works with UniFi Protect **7.4.114**. Protect 7.3 is not supported: 7.4 removed Second Stage
 Verification and reads the speech-to-text flag as `supportStt` instead of `supportTts`, and the
-key implements only what 7.4 asks for. The last code for 7.3 is on the `v1-pre-refactor` branch.
+key implements only what 7.4 asks for. The last code for 7.3 is on the `v1` branch.
 
 ## 2. Layout
 
@@ -36,7 +36,7 @@ key implements only what 7.4 asks for. The last code for 7.3 is on the `v1-pre-r
 | `diykey/` | The key: one Python package, installed from `pyproject.toml` | Everything that runs on the key, and nothing that only runs at build time or on a developer's machine |
 | `diykey/tests/` | Unit tests (`unittest`), fixtures, fake models | Never shipped in the runtime image; may read `tools/` and `deploy/` files by path |
 | `deploy/` | How each runtime installs and starts the key: Docker, Linux, macOS, PostgreSQL | Shell, compose, SQL and generated examples. Never imported by Python code |
-| `tools/` | Build-time and developer tools: model export, model downloads, settings generator, requirements printer | May import `diykey`; `diykey/` never imports `tools/` |
+| `tools/` | Build-time and developer tools: model export, model downloads, settings generator, requirements printer, import checker | May import `diykey`; `diykey/` never imports `tools/` |
 | `docs/` | User guides, plus this file. `docs/settings.md` is generated | Guides say how to use the key; no benchmarks or history |
 | `scripts/` | Two stubs that forward to `deploy/macos/` for launchd plists installed earlier | Nothing new goes here |
 | `pyproject.toml` | Dependencies and extras, package data | The only dependency list; Docker reads it through `tools/requirements.py` |
@@ -49,12 +49,12 @@ key implements only what 7.4 asks for. The last code for 7.3 is on the `v1-pre-r
 |---|---|
 | `diykey/run_all.py` | The supervisor: resolves identity and the state folder once, starts every part with `python -m diykey.<module>`, restarts them all on request (section 3) |
 | `diykey/diykey.cfg` | INI defaults for identity, network and console; package data |
-| `diykey/core/` | Shared infrastructure with no knowledge of Protect's tasks: `config.py` (identity, `diykey.cfg` plus `DIYKEY_*` overrides, state file paths, log redaction), `state.py` (state folders and the one-time move of a pre-v2 folder), `fw_release.py` (the firmware version a new instance starts on), `env_schema.py` (the features and the settings the web console may edit, as data, and `validate`), `features.py` (what that data means for a given `diykey.env`: rows, previews, problems, the flags Protect is offered), `env_reference.py` (every setting). `instance_manager.py` is a stub that runs `targets/systemd.py` |
+| `diykey/core/` | Shared infrastructure with no knowledge of Protect's tasks: `config.py` (identity, `diykey.cfg` plus `DIYKEY_*` overrides, state file paths, log redaction), `state.py` (state folders and the one-time move of a pre-v2 folder), `fw_release.py` (the firmware version a new instance starts on), `env_schema.py` (the features and the settings the web console may edit, as data, and `validate`), `features.py` (what that data means for a given `diykey.env`: rows, previews, problems, the flags Protect is offered), `env_reference.py` (every setting), `urls.py` (which addresses may get pictures, audio and keys over plain http; no redirects). `instance_manager.py` is a stub that runs `targets/systemd.py` |
 | `diykey/protocol/` | Talking to Protect: `discovery.py` (UDP/10001), `adopt_http.py` (HTTPS :8080) |
-| `diykey/protocol/ucp4/` | The ucp4 connection: `client.py` (connect, reconnect, read frames, the process entry point), `wire.py` (record framing), `actions.py` (Protect's RPCs and where each AI task goes), `flags.py` (getInfo feature flags, AI settings Protect sends back), `tasks.py` (task queue), `nl_search_socket.py` (the :7443 socket), `snapshot.py` (`runtime.json`), `firmware_update.py`, `firmware.py`, `state.py` (process state, identity files, restart request), `task_meta.py` (event meta helpers) |
+| `diykey/protocol/ucp4/` | The ucp4 connection: `client.py` (connect, reconnect, read frames, the process entry point), `wire.py` (record framing), `actions.py` (Protect's RPCs and where each AI task goes), `flags.py` (getInfo feature flags, AI settings Protect sends back), `tasks.py` (task queue), `nl_search_socket.py` (the :7443 socket), `snapshot.py` (`runtime.json`), `firmware_update.py`, `firmware.py`, `state.py` (process state, identity files, restart request), `task_meta.py` (event meta helpers), `errors.py` (`ActionError` and its codes, shared with the handlers) |
 | `diykey/ai/` | The models, one module per job: `ram_tagger`, `clip_embed`, `clip_tokenizer`, `clip_fetch`, `nl_search`, `e5_embed`, `rerank_server`, `text_onnx`, `ov_session`, `face_recog`, `face_enhance`, `lpr`, `reid_model`, `vlm_describe`, `scene_memory`, `package_detect`, `speech_to_text`, `idle_unload` |
 | `diykey/ai/cloud/` | Cloud AI services for summaries: `vision.py`, `consent.py` (which camera may go to which service), `chatgpt_auth.py` |
-| `diykey/ai/handlers/` | One module per AI task, the glue between a ucp4 task and the models: `recognize`, `summary`, `describe`, `enhance`, `speech`, `segment`; `warmup` (model loading, the shared tagger); `common` (result callback headers and URLs) |
+| `diykey/ai/handlers/` | One module per AI task, the glue between a ucp4 task and the models: `recognize`, `summary`, `describe`, `enhance`, `speech`, `segment`; `warmup` (model loading, the shared tagger); `recognize_post` (the recognizeKeyFrames result POST, shared by `recognize` and `summary`); `common` (result callback headers and URLs) |
 | `diykey/host/` | The machine the key runs on: `system_stats.py` (systemMetrics), `pg_access.py` (psql, admitting the console in `pg_hba.conf`), `pg_usage.py` (database fill level), `activity.py` (task log), `runtime_snapshot.py` (the `runtime.json` writer, and how old a snapshot may be) |
 | `diykey/library/` | The web console's model library: `store.py` (where models live and what uses them), `model_kinds.py` (does a file fit a loader), `converter.py` (the job folder shared with the converter). Named `library` because a `models` folder next to `run_all.py` holds model files |
 | `diykey/targets/` | Knowledge of each runtime: `__init__.py` (`detect`, `apply_info`, `restart`), `docker.py`, `launchd.py`, `systemd.py` (the Linux instance manager and unit detection), `services.py` (the System page's services and logs), `envfile.py` (reading and writing `diykey.env`) |
@@ -65,14 +65,16 @@ key implements only what 7.4 asks for. The last code for 7.3 is on the `v1-pre-r
 
 Imports are absolute (`from diykey.ai import clip_embed`). Only two files edit `sys.path`:
 `run_all.py` (the repository root, so it can be run by path) and the `core/instance_manager.py`
-stub (the same, for the same reason). The rules below were checked against every import in
-`diykey/` outside `tests/`.
+stub (the same, for the same reason). `tools/check_imports.py` checks every import in `diykey/`
+outside `tests/`, including those inside functions, against the table below and looks for import
+cycles; `diykey/tests/test_import_rules.py` runs it, so a new import that breaks a rule fails the
+tests.
 
 | Package | May import | Never imports | Exceptions in the code |
 |---|---|---|---|
 | `core` | nothing else in `diykey` | everything else | `instance_manager.py`, a stub kept so installed units keep working, runs `targets.systemd` |
 | `ai` (models, `cloud/`) | `core` | `protocol`, `host`, `targets`, `webui`, `orchestrator`, `library` | none |
-| `ai/handlers` | `ai`, `core`, `protocol.ucp4` (`state`, `flags`, `tasks`, `task_meta`), `host` (`activity`, `runtime_snapshot`) | `webui`, `targets`, `orchestrator`, `library` | Only `protocol/ucp4/actions.py` and the handlers themselves import handlers |
+| `ai/handlers` | `ai`, `core`, `protocol.ucp4` (`state`, `flags`, `tasks`, `task_meta`, `errors`), `host` (`activity`, `runtime_snapshot`) | `webui`, `targets`, `orchestrator`, `library`, the rest of `protocol` | none. From `protocol/ucp4`, `actions.py` dispatches tasks to the handlers, `client.py` and `snapshot.py` read `warmup` and `recognize`'s stage times, and `firmware_update.py` and `nl_search_socket.py` use `common`'s callback headers |
 | `protocol` | `core`, `ai`, `ai/handlers`, `host` | `webui`, `targets`, `orchestrator`, `library` | none |
 | `host` | `core` | everything else | none |
 | `library` | `core`, `targets.envfile` | `protocol`, `ai` | `converter.py` imports `core.config` only inside a function, so the converter image runs it with the standard library alone |
@@ -80,6 +82,17 @@ stub (the same, for the same reason). The rules below were checked against every
 | `orchestrator` | `core`, `host`, `targets` | `protocol`, `ai`, `webui` | none |
 | `webui` | `core`, `host`, `ai.cloud`, `library`, `orchestrator`, `targets` | `protocol` | none: the web console learns about the running core only from files (`runtime.json`, `activity.jsonl`) |
 | `run_all.py` | `core`, `targets` | everything else | none |
+
+No two packages import each other, and no handler imports the module that dispatches to it.
+Three cycles stay inside one package; the checker lists them (`KNOWN_CYCLES`) and fails on any
+other:
+
+- `targets/__init__.py` imports `docker`, `launchd`, `services` and `systemd`, which import the
+  package for its shared helpers. They use those helpers only when called, after the package has
+  loaded.
+- `ai/ram_tagger.py` imports `lpr` and `package_detect` inside the functions that need them; both
+  import `ram_tagger`.
+- `core/config.py` imports `core/state.py` inside `state_dir_path`; `state.py` imports `config`.
 
 Outside the package: `tools/` imports `diykey` (`gen_env_examples.py`, the converter's
 `run_job.py`, `export_osnet.py`), never the reverse. Nothing imports `deploy/`. Tests read
@@ -89,7 +102,8 @@ the hybrid PostgreSQL image, the converter) and skip those checks when the folde
 ## 3. Processes
 
 `diykey/run_all.py` is the only entry point a runtime starts. Units, plists and Docker's `CMD`
-run it by path; it puts the repository root on `PYTHONPATH` for every child. It needs root on
+run it by path; it puts the repository root on `PYTHONPATH` for every child. From the repository
+root, `python -m diykey` (`diykey/__main__.py`) runs it as well. It needs root on
 Linux (interface binding, macvlan); on macOS it can run without root but then binds the wildcard
 address.
 
@@ -141,7 +155,7 @@ console when a saved setting takes effect and what a restart runs.
 | Runtime | Installed with | State folder | `diykey.env` | Saved settings apply |
 |---|---|---|---|---|
 | Docker | `cd deploy/docker && docker compose up -d --build` | the `state` volume at `/state` | `deploy/docker/diykey.env`, mounted at `/config/diykey.env` (`DIYKEY_ENV_FILE`); compose variables in `deploy/docker/.env` | Web console restart (`SIGHUP` to `run_all.py`) for console-editable settings; anything else, or `.env`, on `docker compose up -d` |
-| Linux systemd | `sudo python3 diykey/core/instance_manager.py create <name>` | `/var/lib/diy-key/<name>/`; registry `/var/lib/diy-key/registry.json` | `/var/lib/diy-key/<name>/diykey.env`, the unit's optional `EnvironmentFile` | `systemctl restart diy-key-instance-<name>` (the web console runs it) |
+| Linux systemd | `sudo venv/bin/python diykey/core/instance_manager.py create <name>` | `/var/lib/diy-key/<name>/`; registry `/var/lib/diy-key/registry.json` | `/var/lib/diy-key/<name>/diykey.env`, the unit's optional `EnvironmentFile` | `systemctl restart diy-key-instance-<name>` (the web console runs it) |
 | macOS launchd | `sudo DIYKEY_INSTANCE=<name> deploy/macos/launchd.sh install` | `~/.diy-key/<name>/state/` | `~/.diy-key/<name>/diykey.env` | `touch ~/.diy-key/<name>/restart` (the web console does it) |
 | Standalone (Linux) | `sudo venv/bin/python diykey/run_all.py ...` | `/var/lib/diy-key/default` as root, else `~/.diy-key/default/state`; or `--state-dir` | `<state folder>/diykey.env`, written by the web console but not loaded by `run_all.py` | Load the environment and restart the process yourself |
 
@@ -157,9 +171,10 @@ Per runtime:
   `.env`, `diykey.env`, `pg_superuser.secret`, `models/`, `models-lib/`, `pg-ssl/`. The container
   never gets the Docker socket, so the key cannot recreate itself or start the converter.
 - **Linux systemd** (`diykey/targets/systemd.py`). One unit per instance,
-  `diy-key-instance-<name>.service`, in macvlan mode (its own sub-interface, MAC and DHCP lease)
-  or physical mode (bound to a real interface). Commands: `create`, `destroy`, `refresh`, `list`.
-  The MAC and device ID are generated once at creation and kept in the registry.
+  `diy-key-instance-<name>.service`, on its own macvlan sub-interface with its own MAC and DHCP
+  lease or static address. Commands: `create`, `destroy`, `refresh`, `list`. The MAC, device ID
+  and the interpreter that ran `create` are kept in the registry; `refresh` rewrites the unit
+  with them (`--python` changes the interpreter).
   `deploy/linux/diykey.env.example` is the settings template.
 - **macOS launchd** (`deploy/macos/`). `launchd.sh` installs a root daemon
   (`local.diykey.<instance>`) that runs `service.sh`. The wrapper reads `diykey.env`, adds the
@@ -218,10 +233,12 @@ Renamed keys. `DIY_ORCHESTRATOR_*` became `DIYKEY_ORCHESTRATOR_*` (`ENDPOINT`, `
 still reads an old name and logs a warning once; `docs/settings.md` lists them.
 
 Local-only keys. `DIYKEY_VLM`, `DIYKEY_VLM_URL`, `DIYKEY_VLM_API_KEY`, `DIYKEY_STT`,
-`DIYKEY_STT_URL` and `DIYKEY_STT_API_KEY` decide where pictures and audio go, so the
-orchestrator's `settings.set` refuses them (`env_reference.LOCAL_ONLY`, checked in
+`DIYKEY_STT_URL`, `DIYKEY_STT_API_KEY` and `DIYKEY_STT_CAMERAS` decide where pictures and audio
+go, so the orchestrator's `settings.set` refuses them (`env_reference.LOCAL_ONLY`, checked in
 `orchestrator/control.py`). Only someone at the key's own web console or its `diykey.env` can
-change them.
+change them. `DIYKEY_VLM_URL` and `DIYKEY_STT_URL` take plain `http://` only for a host on the
+user's own network (`core/urls.py`, as the cloud consent does), and the key follows no redirect
+from them.
 
 Settings that are not in `diykey.env`: which cameras may go to which cloud service
 (`<state>/cloud.json`), orchestrator endpoint and keys (`<state>/orchestrator.json`, which wins
@@ -386,8 +403,8 @@ tests.
 
 `deploy/docker/Dockerfile`, built from the repository root (`docker build -f
 deploy/docker/Dockerfile -t diy-key .`; compose does the same). `Dockerfile.dockerignore` lets in
-only `diykey/`, `pyproject.toml`, `tools/requirements.py` and `tools/model_export/`, and keeps
-out state, keys and model files. Stages:
+only `diykey/`, `pyproject.toml`, `tools/` and `deploy/`, and keeps out state, keys, local
+settings, secrets and model files. Stages:
 
 | Stage | Contents |
 |---|---|
@@ -395,7 +412,7 @@ out state, keys and model files. Stages:
 | `models` | Runs the exporters: YOLOv9 detector and OSNet re-ID always; RAM++, CLIP, GFPGAN and OWLv2 when `WITH_RAM_PLUS`, `WITH_CLIP` (default on), `WITH_FACE_ENHANCE`, `WITH_PACKAGE` are 1 |
 | `converter` | `export-tools` plus `tools/model_export/run_job.py` and the two package modules it needs; started with `docker compose --profile convert up -d converter` |
 | `base-cpu`, `base-openvino`, `deps` | Python slim with ffmpeg, psql and openssl; the requirements from `pyproject.toml` via `tools/requirements.py`; plate models checked against `diykey/lpr-models.sha256`; YuNet and SFace face models with pinned sha256; with `ACCEL=openvino`, Intel's GPU and NPU runtime |
-| `test` | `deps` plus `diykey/`, `tools/` and `pyproject.toml`; runs the unit tests. Not built by default |
+| `test` | `deps` plus `diykey/`, `tools/`, `deploy/` and `pyproject.toml`; runs the unit tests, including the checks that read `tools/` and `deploy/`. Not built by default |
 | runtime (last) | `deps`, the package without `tests/` at `/opt/diy-key/diykey`, the exported models in `models/`, `image.env` (the image's own `DIYKEY_*` values, which a cleared setting returns to), `VOLUME /state`, `CMD python run_all.py --state-dir /state` |
 
 The runtime image has no tests, no `tools/`, no `deploy/` and never `ram_tags.csv`: that is

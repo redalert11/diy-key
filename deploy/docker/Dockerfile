@@ -169,6 +169,7 @@ FROM deps AS test
 WORKDIR /opt/diy-key
 COPY pyproject.toml ./
 COPY tools/ tools/
+COPY deploy/ deploy/
 COPY diykey/ diykey/
 RUN PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s diykey/tests -t .
 

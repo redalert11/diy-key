@@ -35,7 +35,7 @@ then click **Adopt** on the `AI Key` device in Protect:
 ```bash
 sudo "$HOME/diykey-venv/bin/python" diykey/core/instance_manager.py create main \
   --parent-iface eth0 --ip 192.0.2.18 --gateway 192.0.2.1
-sudo cp deploy/linux/diykey.env.example /var/lib/diy-key/main/diykey.env
+sudo install -m 600 deploy/linux/diykey.env.example /var/lib/diy-key/main/diykey.env
 sudoedit /var/lib/diy-key/main/diykey.env      # set DIYKEY_CONSOLE_HOST; delete the Identity lines
 sudo systemctl restart diy-key-instance-main
 journalctl -u diy-key-instance-main -f         # "WSS CONNECTED" once adopted
@@ -164,13 +164,14 @@ sudo "$HOME/diykey-venv/bin/python" diykey/core/instance_manager.py create main 
 
 Without `--mac` and `--device-id` it makes a fresh identity. The unit records the interpreter
 that runs `create`, so use the venv's python: plain `sudo python3` writes `/usr/bin/python3`
-into `ExecStart` and the unit fails on the first missing import. The same command manages the
-instances afterwards:
+into `ExecStart` and the unit fails on the first missing import. `refresh` keeps the recorded
+interpreter (`--python <path>` changes it). The same command manages the instances afterwards;
+all of it needs `sudo`, because the registry and state folders are root's:
 
 ```bash
 sudo "$HOME/diykey-venv/bin/python" diykey/core/instance_manager.py refresh main   # rewrite the unit, restart
 sudo "$HOME/diykey-venv/bin/python" diykey/core/instance_manager.py destroy main   # --keep-state keeps the folder
-"$HOME/diykey-venv/bin/python" diykey/core/instance_manager.py list
+sudo "$HOME/diykey-venv/bin/python" diykey/core/instance_manager.py list
 ```
 
 To move a key Protect has already adopted onto a new unit, pass its old `--mac`, `--device-id`
@@ -178,20 +179,22 @@ and `--state-dir` (the folder with `adopt_state.json`, `server.crt` and `server.
 console sees the same certificate.
 
 **State.** Each instance keeps its adoption state (token, certificate, firmware version) and its
-`diykey.env` in `/var/lib/diy-key/<name>/`; the list of instances is
+`diykey.env` in `/var/lib/diy-key/<name>/`, readable by root only; the list of instances is
 `/var/lib/diy-key/registry.json`. Older versions kept these in `diykey/instances/` inside the
-checkout. The first start after updating moves an old folder to its new place and leaves a
-`MOVED.txt` in the old one that names the new folder, plus a link to the moved `diykey.env` so
-the old unit keeps its settings; Protect sees the same key. If the new
-folder already holds state, nothing is moved or merged: the key keeps using the old folder and
-logs a warning. After updating, run `refresh` once for each instance, so its unit names the new
-folder and reads `diykey.env` from there.
+checkout. After updating, run `refresh` once for each instance: it stops the instance, moves the
+whole folder to its new place and rewrites the unit to name it. An instance that starts before
+that moves its own folder and leaves a `MOVED.txt` in the old one that names the new folder,
+plus links to `diykey.env`, `dhclient.conf` and `dhclient.leases`, so the old unit keeps its
+settings and its DHCP setup; Protect sees the same key. The move switches over only once the
+copy is complete, so a failure leaves the old folder as it was. If the new folder already holds
+state, nothing is moved or merged: the key keeps using the old folder and logs a warning.
+[upgrade-v2.md](upgrade-v2.md) has the details.
 
 Then put the settings in the per-instance env file the unit reads. Start from the example, which
 lists every setting with a short note:
 
 ```bash
-sudo cp deploy/linux/diykey.env.example /var/lib/diy-key/main/diykey.env
+sudo install -m 600 deploy/linux/diykey.env.example /var/lib/diy-key/main/diykey.env
 sudoedit /var/lib/diy-key/main/diykey.env
 sudo systemctl restart diy-key-instance-main
 ```

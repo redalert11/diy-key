@@ -201,13 +201,45 @@ class TestGuards(unittest.TestCase):
         self.assertNotIn("main", systemd._load_registry())
 
     def test_refresh_leaves_registry_guid_untouched(self):
-        old = {"main": entry(guid="00000000-0000-4000-8000-000000000002")}
+        old = {"main": entry(guid="00000000-0000-4000-8000-000000000002", python="/opt/venv/bin/python")}
         systemd._save_registry(old)
         with mock.patch.object(systemd, "_systemctl"), \
                 mock.patch.object(systemd, "_write_and_start_unit") as write:
             systemd.refresh_instance("main")
         self.assertEqual(systemd._load_registry(), old)
         self.assertNotIn("--guid", systemd._build_unit(write.call_args[0][0]))
+
+    def _refresh_unit(self, reg_entry, unit_text=None, python=None):
+        systemd._save_registry({"main": reg_entry})
+        unit = os.path.join(self.d, "unit.service")
+        if unit_text is not None:
+            with open(unit, "w") as f:
+                f.write(unit_text)
+        with mock.patch.object(systemd, "_systemctl"), \
+                mock.patch.object(systemd, "_unit_path", return_value=unit), \
+                mock.patch.object(systemd, "_write_and_start_unit") as write:
+            systemd.refresh_instance("main", python=python)
+        return systemd._build_unit(write.call_args[0][0])
+
+    def test_refresh_keeps_the_registered_interpreter(self):
+        unit = self._refresh_unit(entry(python="/opt/diykey-venv/bin/python"))
+        self.assertIn("ExecStart=/opt/diykey-venv/bin/python ", unit)
+        self.assertNotIn(systemd.sys.executable + " ", unit.replace("/opt/diykey-venv/bin/python", ""))
+
+    def test_refresh_reads_an_older_entry_interpreter_from_its_unit(self):
+        old_unit = systemd._build_unit(entry(python="/opt/diykey venv/bin/python"))
+        unit = self._refresh_unit(entry(), unit_text=old_unit)
+        self.assertIn("ExecStart='/opt/diykey venv/bin/python' ", unit)
+        self.assertEqual(systemd._load_registry()["main"]["python"], "/opt/diykey venv/bin/python")
+
+    def test_refresh_takes_an_explicit_interpreter(self):
+        unit = self._refresh_unit(entry(python="/opt/old/bin/python"), python="/opt/new/bin/python")
+        self.assertIn("ExecStart=/opt/new/bin/python ", unit)
+        self.assertEqual(systemd._load_registry()["main"]["python"], "/opt/new/bin/python")
+
+    def test_refresh_without_any_record_uses_this_interpreter(self):
+        unit = self._refresh_unit(entry())
+        self.assertIn(f"ExecStart={systemd.shlex.quote(systemd.sys.executable)} ", unit)
 
     def test_refresh_does_not_mint_a_guid(self):
         systemd._save_registry({"main": entry()})
@@ -254,6 +286,17 @@ class TestCreateIdentity(unittest.TestCase):
         self.assertEqual(e["state_dir"], os.path.abspath(state))
         self.assertEqual(e["iface"], "dk-main")
         self.assertEqual(e["ip"], "192.0.2.9")
+
+    def test_state_folder_is_private_and_interpreter_recorded(self):
+        kept = os.path.join(self.d, "kept-state")
+        os.makedirs(kept, mode=0o755)
+        os.chmod(kept, 0o755)
+        e = systemd.create_instance("main", parent_iface="eth0", state_dir=kept)
+        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o700)
+        e2 = systemd.create_instance("two", parent_iface="eth0")
+        self.assertEqual(os.stat(e2["state_dir"]).st_mode & 0o777, 0o700)
+        self.assertEqual(e["python"], systemd.sys.executable)
+        self.assertEqual(systemd._load_registry()["main"]["python"], systemd.sys.executable)
 
     def test_fresh_identity_defaults(self):
         e = systemd.create_instance("two", parent_iface="eth0")
@@ -335,16 +378,185 @@ class TestStateMove(unittest.TestCase):
         other = os.path.join(self.tmp.name, "state")
         self.assertEqual(state.settle(other), other)
 
-    def test_the_registry_moves_with_its_instances(self):
-        self._adopted(os.path.join(self.legacy_instances, "lab"))
+    def _registry_paths(self):
+        return (mock.patch.object(systemd, "INSTANCES_DIR", self.state_root),
+                mock.patch.object(systemd, "REGISTRY_PATH", os.path.join(self.state_root, "registry.json")))
+
+    def test_the_registry_moves_but_loading_it_moves_no_state(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
         with open(os.path.join(self.legacy_instances, "registry.json"), "w") as f:
-            json.dump({"lab": {"state_dir": os.path.join(self.legacy_instances, "lab")}}, f)
-        with mock.patch.object(systemd, "INSTANCES_DIR", self.state_root), \
-                mock.patch.object(systemd, "REGISTRY_PATH", os.path.join(self.state_root, "registry.json")):
+            json.dump({"lab": {"state_dir": old, "iface": "dk-lab"}}, f)
+        p1, p2 = self._registry_paths()
+        with p1, p2, mock.patch.object(systemd, "_is_active", return_value=True), \
+                mock.patch.object(systemd, "_get_ip_on_iface", return_value=None):
+            listed = systemd.list_instances()
             reg = systemd._load_registry()
-        self.assertEqual(reg["lab"]["state_dir"], os.path.join(self.state_root, "lab"))
+        # The instance may be running from that folder: list leaves it where it is.
+        self.assertEqual(listed[0]["state_dir"], old)
+        self.assertEqual(reg["lab"]["state_dir"], old)
+        self.assertTrue(os.path.exists(os.path.join(old, "server.key")))
+        self.assertFalse(os.path.exists(os.path.join(self.state_root, "lab")))
         self.assertTrue(os.path.exists(os.path.join(self.legacy_instances, "registry.json.moved")))
 
+    def test_registry_entries_follow_a_valid_note(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        new = state.settle(old)
+        p1, p2 = self._registry_paths()
+        with p1, p2:
+            systemd._save_registry({"lab": {"state_dir": old}})
+            self.assertEqual(systemd._load_registry()["lab"]["state_dir"], new)
+
+    def test_registry_entry_with_a_stale_note_keeps_its_path(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        shutil.rmtree(state.settle(old))
+        p1, p2 = self._registry_paths()
+        with p1, p2, self.assertLogs("diykey.state", "ERROR"):
+            systemd._save_registry({"lab": {"state_dir": old}})
+            self.assertEqual(systemd._load_registry()["lab"]["state_dir"], old)
+
+    def test_refresh_moves_the_state_with_the_instance_stopped(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        calls = []
+
+        def systemctl(*args):
+            calls.append(args)
+            if args[0] == "stop":
+                self.assertTrue(os.path.exists(os.path.join(old, "server.key")))
+            return mock.Mock(stdout="inactive\n")
+
+        p1, p2 = self._registry_paths()
+        with p1, p2, mock.patch.object(systemd, "_systemctl", side_effect=systemctl), \
+                mock.patch.object(systemd, "_write_and_start_unit") as write:
+            systemd._save_registry({"lab": entry(name="lab", state_dir=old, python="/opt/v/bin/python")})
+            systemd.refresh_instance("lab")
+            self.assertEqual(systemd._load_registry()["lab"]["state_dir"], os.path.join(self.state_root, "lab"))
+        self.assertEqual(calls[0], ("stop", "diy-key-instance-lab.service"))
+        self.assertEqual(write.call_args[0][0]["state_dir"], os.path.join(self.state_root, "lab"))
+        self.assertTrue(os.path.exists(os.path.join(self.state_root, "lab", "server.key")))
+
+    def test_refresh_does_not_move_state_it_cannot_stop(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        p1, p2 = self._registry_paths()
+        with p1, p2, mock.patch.object(systemd, "_systemctl", return_value=mock.Mock(stdout="active\n")), \
+                mock.patch.object(systemd, "_write_and_start_unit"):
+            systemd._save_registry({"lab": entry(name="lab", state_dir=old)})
+            with self.assertRaises(systemd.InstanceError):
+                systemd.refresh_instance("lab")
+        self.assertTrue(os.path.exists(os.path.join(old, "server.key")))
+
+    def test_a_failed_copy_leaves_the_old_folder_whole(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        real = state._copy_file
+        copies = []
+
+        def flaky(src, dst):
+            copies.append(src)
+            if len(copies) == 2:
+                raise OSError(28, "No space left on device")
+            return real(src, dst)
+
+        with mock.patch.object(state, "_copy_file", side_effect=flaky):
+            self.assertEqual(state.settle(old), old)
+        self.assertEqual(sorted(os.listdir(old)), ["adopt_state.json", "server.crt", "server.key"])
+        # Neither the new folder nor a staging folder is left behind.
+        self.assertEqual(os.listdir(self.state_root), [])
+        # The next start tries again and succeeds.
+        self.assertEqual(state.settle(old), os.path.join(self.state_root, "lab"))
+
+    def test_a_failed_note_undoes_the_move(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        with mock.patch.object(state, "_write_note", side_effect=PermissionError(13, "read-only")):
+            self.assertEqual(state.settle(old), old)
+        self.assertEqual(sorted(os.listdir(old)), ["adopt_state.json", "server.crt", "server.key"])
+        self.assertFalse(os.path.exists(os.path.join(self.state_root, "lab")))
+
+    def test_a_stale_note_is_not_followed(self):
+        self._adopted(self.legacy)
+        new = state.settle(None)
+        shutil.rmtree(new)
+        with self.assertLogs("diykey.state", "ERROR"):
+            self.assertEqual(state.settle(None), os.path.abspath(self.legacy))
+        with self.assertLogs("diykey.state", "ERROR"):
+            self.assertEqual(state.current_default(), self.legacy)
+        # An emptied target counts as gone too.
+        os.makedirs(new)
+        with self.assertLogs("diykey.state", "ERROR"):
+            self.assertEqual(state.settle(self.legacy), os.path.abspath(self.legacy))
+
+    def test_a_configured_but_never_adopted_folder_moves(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        os.makedirs(old)
+        with open(os.path.join(old, "diykey.env"), "w") as f:
+            f.write("DIYKEY_FACE=0\n")
+        new = state.settle(old)
+        self.assertEqual(new, os.path.join(self.state_root, "lab"))
+        with open(os.path.join(new, "diykey.env")) as f:
+            self.assertEqual(f.read(), "DIYKEY_FACE=0\n")
+        self.assertTrue(os.path.islink(os.path.join(old, "diykey.env")))
+        self.assertEqual(state.settle(old), new)
+
+    def test_everything_moves_and_dhclient_files_are_linked(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        for name in ("dhclient.conf", "dhclient.leases", "runtime.json"):
+            with open(os.path.join(old, name), "w") as f:
+                f.write(name)
+        os.makedirs(os.path.join(old, "clips", "cam"))
+        with open(os.path.join(old, "clips", "cam", "a.mp4"), "w") as f:
+            f.write("x")
+        new = state.settle(old)
+        self.assertEqual(sorted(os.listdir(new)), ["adopt_state.json", "clips", "dhclient.conf",
+                                                   "dhclient.leases", "runtime.json", "server.crt",
+                                                   "server.key"])
+        self.assertEqual(os.stat(new).st_mode & 0o777, 0o700)
+        self.assertTrue(os.path.exists(os.path.join(new, "clips", "cam", "a.mp4")))
+        # The old unit's dhclient -cf/-lf still find their files.
+        self.assertEqual(sorted(os.listdir(old)), ["MOVED.txt", "dhclient.conf", "dhclient.leases"])
+        for name in ("dhclient.conf", "dhclient.leases"):
+            self.assertTrue(os.path.islink(os.path.join(old, name)))
+            with open(os.path.join(old, name)) as f:
+                self.assertEqual(f.read(), name)
+
+    def test_bytecode_cache_alone_is_no_state(self):
+        os.makedirs(os.path.join(self.legacy, "__pycache__"))
+        self.assertEqual(state.settle(None), os.path.join(self.state_root, "default"))
+        self.assertFalse(os.path.exists(os.path.join(self.legacy, state.NOTE)))
+
+    def test_moves_into_an_empty_new_folder(self):
+        old = os.path.join(self.legacy_instances, "lab")
+        self._adopted(old)
+        os.makedirs(os.path.join(self.state_root, "lab"))
+        self.assertEqual(state.settle(old), os.path.join(self.state_root, "lab"))
+        self.assertTrue(os.path.exists(os.path.join(self.state_root, "lab", "server.key")))
+
+
+class TestCli(unittest.TestCase):
+    def test_unreadable_registry_says_to_use_sudo(self):
+        with mock.patch.object(systemd, "_load_registry", side_effect=PermissionError(
+                13, "Permission denied", "/var/lib/diy-key/registry.json")), \
+                mock.patch.object(systemd.sys, "argv", ["instance_manager.py", "list"]):
+            with self.assertRaises(SystemExit) as cm:
+                systemd.main()
+        self.assertIn("run it with sudo", str(cm.exception.code))
+        self.assertIn("/var/lib/diy-key/registry.json", str(cm.exception.code))
+
+    def test_permission_error_is_not_hidden_as_corruption(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "registry.json")
+        with open(path, "w") as f:
+            f.write("{}")
+        with mock.patch.object(systemd, "REGISTRY_PATH", path), \
+                mock.patch("builtins.open", side_effect=PermissionError(13, "Permission denied", path)):
+            with self.assertRaises(PermissionError):
+                systemd._load_registry()
 
 if __name__ == "__main__":
     unittest.main()

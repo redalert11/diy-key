@@ -13,7 +13,7 @@ network, see [Network](#network)). Pick a free address outside your router's DHC
 
 ```bash
 git clone https://github.com/hutchx86/diy-key && cd diy-key/deploy/docker
-cp .env.example .env && cp diykey.env.example diykey.env
+cp .env.example .env && install -m 600 diykey.env.example diykey.env
 openssl rand -hex 24 > pg_superuser.secret
 uuidgen                                   # the key's device ID, for .env
 ```

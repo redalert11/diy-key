@@ -29,7 +29,7 @@ export async function loadFeed() {
   if (f === "all" || S.feedBusy) return;
   S.feedBusy = true;
   try {
-    const out = await api("/api/activity?limit=40&" + feedQuery(f), {timeout: 8000});
+    const out = await api("/api/activity?limit=40&" + feedQuery(f), {timeout: 8000, auth: true});
     if (S.feedFilter === f) { S.feed = {f, events: arr(out && out.events)}; renderActivity(); }
   } catch (e) { /* the status list still shows the newest */ }
   S.feedBusy = false;

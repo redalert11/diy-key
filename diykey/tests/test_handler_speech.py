@@ -33,7 +33,7 @@ class TestSpeechToText(_StateDirTest):
 
     def setUp(self):
         super().setUp()
-        actions._stt_refused_logged.clear()
+        speech._stt_refused_logged.clear()
 
     def _action(self, env, body=None):
         submit = mock.Mock(return_value=True)

@@ -577,6 +577,15 @@ class TestSettings(unittest.TestCase):
         self.assertIn("DIYKEY_VLM_URL", posts[0][3])
         self.assertFalse(os.path.exists(os.path.join(self.d, "diykey.env")))
 
+    def test_set_refuses_to_widen_the_speech_cameras(self):
+        # An empty list lets every camera's audio through.
+        posts = []
+        self.runner.handle(
+            {"id": "g9", "action": "settings.set", "params": {"values": {"DIYKEY_STT_CAMERAS": ""}}},
+            self._post(posts))
+        self.assertEqual(posts[0][1], "failed")
+        self.assertIn("DIYKEY_STT_CAMERAS", posts[0][3])
+
     def test_set_rejects_an_unknown_key(self):
         posts = []
         self.runner.handle(

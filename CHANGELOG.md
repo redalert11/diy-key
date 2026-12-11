@@ -13,7 +13,8 @@ to do.
   nl-search socket), `ai/` (models) and `ai/handlers/` (one module per AI task), `host/`,
   `library/` (the model library), `targets/` (runtimes), `orchestrator/` and `webui/`. The
   `stage*` folders are gone, and each package imports only the ones below it.
-- The 3,377-line ucp4 client is split into eighteen modules, none over 500 lines.
+- The 3,223-line ucp4 client is split into 21 modules, 12 in `protocol/ucp4/` and 9 in
+  `ai/handlers/`, none over 500 lines.
 - The web console's server is split by API (`status_api.py`, `cloud_api.py`, `convert_api.py`),
   and its page script into one ES module per part of the page (`webui/js/`).
 - The settings schema (`core/env_schema.py`) holds the data; what it means for each feature is
@@ -23,8 +24,9 @@ to do.
   `tools/` (`model_export/`, `fetch/`).
 - `pyproject.toml` replaces the requirement files, with an extra per optional AI stack.
 - Linux instance state moved to `/var/lib/diy-key/<name>`, and a standalone key's to
-  `/var/lib/diy-key/default` (or `~/.diy-key/default/state` without root). The key moves an
-  older folder on its first start.
+  `/var/lib/diy-key/default` (or `~/.diy-key/default/state` without root). `refresh`, or the
+  key's first start, moves an older folder whole, and leaves the old one untouched if the move
+  fails. `refresh` keeps the interpreter the unit was created with.
 - Every setting is described once, in `diykey/core/env_reference.py`. The three
   `diykey.env.example` files and `docs/settings.md` are generated from it, and a test checks the
   code reads no setting it lacks.
@@ -33,6 +35,10 @@ to do.
 - The orchestrator can't change the settings that decide where camera pictures and audio go.
 - The web console's styles and script are files of their own, and its page allows no inline
   script.
+- Before the web console is unlocked, its status and activity leave out camera names, the
+  ChatGPT account, service addresses and search text.
+- AI Summary and speech-to-text servers get plain `http://` only on your own network, and the key
+  no longer follows a redirect from them.
 - The Docker image has a `test` build stage, and the shipped image leaves the tests out.
 - The README says which Protect version the key works with (7.4.114).
 
@@ -46,6 +52,8 @@ to do.
 - Issue and pull request templates, and `.gitattributes`. `SECURITY.md` says how to report a
   vulnerability privately.
 - `docs/settings.md`, `docs/orchestrator.md`, `docs/upgrade-v2.md`, `deploy/linux/diykey.env.example`.
+- `python -m diykey` starts the key, as `diykey/run_all.py` does.
+- `tools/check_imports.py` checks the import rules in `docs/spec.md`.
 
 ### Removed
 
@@ -63,4 +71,4 @@ to do.
 
 ## 1.0
 
-Everything up to the reorganisation, kept on the `v1-pre-refactor` branch.
+Everything up to the reorganisation, kept on the `v1` branch.

@@ -20,7 +20,6 @@ from diykey.ai import package_detect
 from diykey.ai import speech_to_text
 
 from diykey.protocol.ucp4 import flags as feature_flags
-from diykey.protocol.ucp4 import snapshot as runtime_status
 
 log = logging.getLogger("diykey.ucp4")
 
@@ -161,7 +160,7 @@ def _warm_ram_plus():
         tagger = _get_tagger()
         if tagger:
             _warm_result("detector", "ok", time.monotonic() - t0)
-        elif runtime_status._ram_model_set(os.environ):
+        elif _ram_model_set(os.environ):
             # _get_tagger logs why; the web UI only needs that it failed.
             _warm_result("detector", "failed", error="did not load (see the key's log)")
         if tagger and tagger.plus:
@@ -174,6 +173,11 @@ def _warm_ram_plus():
     except Exception as e:  # noqa: BLE001 -- the first event will load it or report it
         log.warning("RAM++ warm-up failed: %r", e)
         _warm_result("RAM++", "failed", error=repr(e))
+
+
+def _ram_model_set(env):
+    """DIYKEY_RAM_MODEL names a model; 0/off is the switch that hides tagging (_enabled)."""
+    return not config.switched_off(env.get("DIYKEY_RAM_MODEL") or "")
 
 
 def _get_tagger():

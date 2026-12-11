@@ -5,13 +5,14 @@ by the key on every request.
 Kept out of diykey.env so a change needs no restart and the API keys never reach the container's
 environment. Pictures leave the house only for a camera the user allowed for that service:
 `cameras` is per service, so switching services never carries a permission over."""
-import ipaddress
 import json
 import os
 import re
 import tempfile
 import threading
 from urllib import parse as urlparse
+
+from diykey.core import urls
 
 FILE_NAME = "cloud.json"
 SERVICES = ("claude", "chatgpt", "other")
@@ -69,25 +70,30 @@ def service_for(config, camera):
     return name if name and camera and camera in config[name]["cameras"] else ""
 
 
-def _home_host(host):
-    try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_private or ip.is_loopback
-    except ValueError:
-        return "." not in host or host.endswith((".local", ".lan", ".home.arpa", ".internal"))
+# Query parameters that carry a credential; such a URL would leak it into the status page and logs.
+_SECRET_PARAM = re.compile(r"key|token|secret|passw(or)?d|pwd|auth|sig(nature)?|credential", re.I)
 
 
 def chat_url(url):
     """The chat-completions URL for an address a person typed. ValueError says what is wrong."""
     parts = urlparse.urlsplit(str(url or "").strip())
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username:
+    if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("the address must start with https://")
-    if parts.scheme == "http" and not _home_host(parts.hostname):
+    if urls.has_userinfo(parts):
+        raise ValueError("put the key in the API key field, not in the address")
+    if any(_SECRET_PARAM.search(name) for name, _ in urlparse.parse_qsl(parts.query, keep_blank_values=True)):
+        raise ValueError("put the key in the API key field, not in the address")
+    if parts.scheme == "http" and not urls.home_host(parts.hostname):
         raise ValueError("pictures only go to an internet service over https://")
     path = parts.path.rstrip("/")
     if not path.endswith("/chat/completions"):
         path = (path or "/v1") + "/chat/completions"
     return urlparse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def _without_query(url):
+    parts = urlparse.urlsplit(url or "")
+    return urlparse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 def _clean(name, field, value):
@@ -126,6 +132,10 @@ def update(state_dir, changes):
                     if field not in _FIELDS[key]:
                         raise ValueError(f"unknown setting {field}")
                     new = _clean(key, field, new)
+                    if field == "url" and new and new == _without_query(config[key]["url"]):
+                        # The page shows the address without its query (public()); sent back
+                        # unchanged, it is the same address.
+                        new = config[key]["url"]
                     if key == "other" and field == "url" and new != config[key]["url"]:
                         # A new address is another company: permission and key don't follow.
                         config[key].update(cameras=value.get("cameras") and _clean(
@@ -145,5 +155,8 @@ def public(config):
         row = dict(config[name])
         row["key_set"] = bool(row.pop("api_key"))
         row["company"] = COMPANY.get(name) or urlparse.urlsplit(row["url"]).hostname or ""
+        if "url" in row:
+            # The page shows the address; a query string may still hold something private.
+            row["url"] = _without_query(row["url"])
         out[name] = row
     return out

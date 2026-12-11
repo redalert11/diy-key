@@ -7,12 +7,15 @@ import requests
 from diykey.ai import clip_fetch
 from diykey.ai import speech_to_text
 
-from diykey.protocol.ucp4 import actions
 from diykey.ai.handlers import common as handler_common
+from diykey.protocol.ucp4 import errors
 from diykey.protocol.ucp4 import state as ucp4_state
 from diykey.protocol.ucp4 import tasks as task_queue
 
 log = logging.getLogger("diykey.ucp4")
+
+# Cameras already warned about, so a camera outside the list logs its refusal once.
+_stt_refused_logged = set()
 
 
 def _accept_speech_to_text(device_info, body):
@@ -20,13 +23,13 @@ def _accept_speech_to_text(device_info, body):
     coming, so without STT, or for a camera outside DIYKEY_STT_CAMERAS, the request fails."""
     if not speech_to_text.enabled():
         log.warning("speechToText refused: DIYKEY_STT is off")
-        raise actions.ActionError(actions.UNKNOWN_ACTION_CODE, "speechToText is not supported")
+        raise errors.ActionError(errors.UNKNOWN_ACTION_CODE, "speechToText is not supported")
     camera = str(body.get("camera") or "")
     if not speech_to_text.camera_allowed(camera):
-        if camera not in actions._stt_refused_logged:
-            actions._stt_refused_logged.add(camera)
+        if camera not in _stt_refused_logged:
+            _stt_refused_logged.add(camera)
             log.warning("speechToText refused for camera %s: not in DIYKEY_STT_CAMERAS", camera)
-        raise actions.ActionError(actions.STT_REFUSED_CODE, "speechToText is not enabled for this camera")
+        raise errors.ActionError(errors.STT_REFUSED_CODE, "speechToText is not enabled for this camera")
     task_queue._submit_task("speechToText", _handle_speech_to_text,
                  (device_info["console_host"], device_info["mac_nosep"], body), group="stt")
 

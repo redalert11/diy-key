@@ -174,6 +174,33 @@ def attention(reporting, modules, pending, apply, drift, jobs):
     return items
 
 
+# Activity kinds whose detail is text a person typed (Find Anything queries).
+_TYPED_CAPS = frozenset({"search"})
+
+
+def redact_events(events):
+    """Activity events for a page without the access token: the search text goes."""
+    return [{**e, "detail": ""} if isinstance(e, dict) and e.get("cap") in _TYPED_CAPS
+            and e.get("detail") else e for e in events]
+
+
+def redact(status):
+    """The status for a page without the access token: the same shape, minus what a user
+    typed or signed in with. Camera ids stay; they are Protect's, not the user's."""
+    out = dict(status)
+    out["cameras"] = [{**c, "name": ""} if isinstance(c, dict) else c
+                      for c in status.get("cameras") or []]
+    cloud = dict(status.get("cloud") or {})
+    for name, row in cloud.items():
+        if isinstance(row, dict) and ("url" in row or "email" in row):
+            cloud[name] = {**row, **{k: "" for k in ("url", "email") if k in row}}
+    out["cloud"] = cloud
+    activity_view = dict(status.get("activity") or {})
+    activity_view["events"] = redact_events(activity_view.get("events") or [])
+    out["activity"] = activity_view
+    return out
+
+
 def build_status(state_dir, hostname, device_id, diykey_cfg, environ=None,
                  platform=None, now=None):
     environ = os.environ if environ is None else environ

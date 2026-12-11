@@ -117,7 +117,8 @@ def _post(wav_bytes, env=None):
         headers["Authorization"] = "Bearer " + api_key
     resp = requests.post(url, data=data, headers=headers,
                          files={"file": ("audio.wav", wav_bytes, "audio/wav")},
-                         timeout=TIMEOUT_S)
+                         timeout=TIMEOUT_S, allow_redirects=False)
+    # A followed redirect would send the audio (and on the same host the key) somewhere else.
     if resp.status_code != 200:
         raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
     return resp.json()

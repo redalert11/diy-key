@@ -19,6 +19,8 @@ requires-python = ">=3.11"
 dependencies = [
     "websockets>=12.0",
     "requests>=2.31",
+    # Also imported directly (protocol/ucp4/client.py), not only through requests.
+    "urllib3>=1.26",
     "numpy>=1.26",
     "opencv-python-headless>=4.9",
     # Object tags with a COCO ONNX detector (DIYKEY_RAM_MODEL), and the e5 and rerank text models.

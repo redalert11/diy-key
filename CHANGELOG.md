@@ -46,6 +46,11 @@ to do.
 - Issue and pull request templates, and `.gitattributes`. `SECURITY.md` says how to report a
   vulnerability privately.
 - `docs/settings.md`, `docs/orchestrator.md`, `docs/upgrade-v2.md`, `deploy/linux/diykey.env.example`.
+- Licence plates read across frames (`DIYKEY_LPR_FUSION=1`, off by default): each vehicle's
+  frames, with extra sharp frames from the clip, are combined into one plate and checked against
+  European plate formats. Plates the key has sent often correct one-character misreads, and a
+  parked car's plate is sent once an hour (`DIYKEY_LPR_FUSION_FRAMES`, `DIYKEY_LPR_KNOWN`,
+  `DIYKEY_LPR_COOLDOWN_MIN`).
 
 ### Removed
 

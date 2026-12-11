@@ -14,6 +14,11 @@ onnxruntime>=1.18
 # Session search text models (e5_embed, rerank_server): their publishers' tokenizer.json.
 tokenizers>=0.20
 
+# Claude for summaries (stage3_wss/cloud_vision.py); loaded only when it is chosen.
+anthropic==2.12.0
+# Checks OpenAI's signature when signing in with ChatGPT.
+cryptography>=42
+
 # rknn-toolkit-lite2 (stage5_faceid NPU inference) is not on PyPI: install the
 # Rockchip wheel matching librknnrt 2.3.2 from rknn-toolkit2's rknn-toolkit-lite2
 # packages/ directory.

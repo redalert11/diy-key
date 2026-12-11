@@ -19,6 +19,9 @@ SCHEMA = "diy.key.orchestrator/v1"
 SETTINGS_FILE = "orchestrator.json"
 STATUS_FILE = "orchestrator-status.json"
 DEFAULT_INTERVAL = 30
+# The loops sleep with Event.wait(interval), which raises OverflowError past
+# threading.TIMEOUT_MAX; one day matches the web form's limit.
+MAX_INTERVAL = 86400
 
 
 def settings_path(state_dir):
@@ -50,6 +53,8 @@ def _normalize(endpoint, report_key, control_key, interval, ca, commands_url=Non
         raise ValueError("interval must be a positive integer") from e
     if interval <= 0:
         raise ValueError("interval must be positive")
+    if interval > MAX_INTERVAL:
+        raise ValueError(f"interval must be at most {MAX_INTERVAL} seconds")
     return {
         "endpoint": endpoint,
         "report_key": report_key,

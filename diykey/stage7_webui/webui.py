@@ -39,12 +39,25 @@ for _path in (_ROOT, _HERE, os.path.join(_ROOT, "stage3_wss"),
 
 from core import config  # noqa: E402
 import activity  # noqa: E402
+import cameras  # noqa: E402
 import catalog  # noqa: E402
+import chatgpt_auth  # noqa: E402
+import cloud_config  # noqa: E402
+import cloud_vision  # noqa: E402
+import convert_jobs  # noqa: E402
 import envfile  # noqa: E402
+import model_kinds  # noqa: E402
+import models_lib  # noqa: E402
 import payload  # noqa: E402
+import runtime_snapshot  # noqa: E402
 import settings  # noqa: E402
 import system_stats  # noqa: E402
 import targets  # noqa: E402
+
+try:
+    import convert_jobs  # noqa: E402
+except ImportError:
+    convert_jobs = None
 
 log = logging.getLogger("orchestrator-webui")
 MAX_BODY = 128 << 10
@@ -173,6 +186,97 @@ def _setting_rows(specs, values, file_values, environ=None):
     return rows
 
 
+def _protect_drift(sent, now_flags):
+    """The first getInfo flag Protect last got that differs from what the running core
+    would send now, or None. The core keeps the flags of its last getInfo reply only."""
+    if not isinstance(sent, dict) or not isinstance(sent.get("flags"), dict):
+        return None
+    differ = []
+    for flag in catalog.FLAG_LABELS:
+        was = catalog.flag_value(sent["flags"], flag)
+        if was is not None and was != now_flags[flag]:
+            differ.append(flag)
+    if not differ:
+        return None
+    flag = differ[0]
+    return {"flag": flag, "label": catalog.FLAG_LABELS[flag],
+            "sent": catalog.flag_value(sent["flags"], flag), "now": now_flags[flag],
+            "at": sent.get("at") or "", "flags": differ}
+
+
+def _recent_jobs(state_dir, environ=None):
+    """The last conversion jobs, or [] when the job folder can't be read."""
+    if convert_jobs is None:
+        return []
+    try:
+        return convert_jobs.recent(state_dir, environ=environ) or []
+    except Exception as e:  # noqa: BLE001 - a broken job folder must not break the page
+        log.warning("conversion jobs unavailable: %s", e)
+        return []
+
+
+def _failed_jobs(state_dir, environ=None):
+    """Failed conversion jobs, for Needs attention."""
+    failed = []
+    for record in _recent_jobs(state_dir, environ):
+        if not isinstance(record, dict):
+            continue
+        status = record.get("status") if isinstance(record.get("status"), dict) else record
+        if status.get("state") == "failed":
+            failed.append({"id": str(record.get("id") or ""),
+                           "exporter": str(record.get("exporter") or ""),
+                           "error": catalog.first_line(status.get("error"))})
+    return failed
+
+
+def attention(reporting, modules, pending, apply, drift, jobs):
+    """Overview's Needs attention items, worst first. Ids are stable so the page can link
+    to one and keep it dismissed."""
+    items = []
+    if reporting["state"] != "running":
+        age = reporting["age_s"]
+        if age is None:
+            detail = "It has written no status."
+        else:
+            ago = f"{int(age)} s" if age < 60 else targets.hours_minutes(age)
+            detail = f"Its last status is {ago} old."
+        items.append({
+            "id": "core-silent", "level": "bad", "title": "The key core isn't reporting",
+            "detail": detail, "action": {"kind": "restart", "target": "core"}})
+    for row in modules:
+        if row["fail_reason"] and not row.get("follows"):
+            items.append({
+                "id": f"model-failed:{row['id']}", "level": "bad",
+                "title": f"{row['name']} failed to load", "detail": row["fail_reason"],
+                "action": {"kind": "feature", "target": row["id"]}})
+    names = {e["id"]: e["name"] for e in convert_jobs.exporters()} if convert_jobs else {}
+    for job in jobs:
+        name = names.get(job["exporter"]) or job["exporter"] or "A model"
+        items.append({
+            "id": f"job-failed:{job['id']}", "level": "bad",
+            "title": f"{name} couldn't be added",
+            "detail": job["error"], "action": {"kind": "job", "target": job["id"]}})
+    if pending:
+        count = len(pending)
+        items.append({
+            "id": "pending-restart", "level": "warn",
+            "title": "diykey.env differs from the running core",
+            "detail": (f"{count} saved setting{'s wait' if count > 1 else ' waits'} to take "
+                       f"effect {apply['takes_effect']}: "
+                       + ", ".join(row["label"] for row in pending) + "."),
+            "action": {"kind": "restart", "target": "core"}})
+    if drift:
+        items.append({
+            "id": "protect-drift", "level": "warn",
+            "title": "Protect hasn't picked up a change",
+            "detail": (f"Its last getInfo has {drift['flag']}: "
+                       f"{str(drift['sent']).lower()}, but the key now sends "
+                       f"{str(drift['now']).lower()}. Protect asks again when the key "
+                       "reconnects; a restart does that."),
+            "action": {"kind": "protect", "target": drift["flag"]}})
+    return items
+
+
 def build_status(state_dir, hostname, device_id, diykey_cfg, environ=None,
                  platform=None, now=None):
     environ = os.environ if environ is None else environ
@@ -196,12 +300,35 @@ def build_status(state_dir, hostname, device_id, diykey_cfg, environ=None,
     age = payload.runtime_age(runtime, now)
     target = targets.detect(state_dir, environ, platform)
     values, file_values, env_error = _effective_values(target["env_file"], environ)
-    pending = sorted(key for key, value in file_values.items()
-                     if key in catalog.SETTINGS
-                     and str(value) != str(environ.get(key, "")))
+    if target["kind"] == "docker":
+        pending = sorted(envfile.container_changes(environ, target["env_file"]))
+    else:
+        pending = sorted(key for key, value in file_values.items()
+                         if key in catalog.SETTINGS
+                         and str(value) != str(environ.get(key, "")))
     target["pending"] = len(pending)
     target["pending_keys"] = pending[:40]
-    modules = catalog.describe_modules(values)
+    pending_rows = catalog.pending_rows(pending[:40])
+    core = {k: runtime[k] for k in runtime_snapshot.OPTIONAL if k in (runtime or {})}
+    reporting = targets.core_reporting(runtime, now)
+    # The web UI shares the core's environment (run_all starts both), so this is what the
+    # running core would put in getInfo now.
+    now_flags = catalog.advertised(environ, exact=True)
+    sent = core.get("feature_flags") if isinstance(core.get("feature_flags"), dict) else None
+    modules = catalog.describe_modules(values, warmup=core.get("warmup"),
+                                       sent_flags=(sent or {}).get("flags"),
+                                       now_flags=now_flags)
+    models_status = models_lib.status(state_dir, target, environ, runtime)
+    for row in modules:
+        for slot in row["model_slots"]:
+            slot["kind"] = slot.get("kind") or model_kinds.kind_for_setting(slot["key"]) or ""
+        unsaved = any(p["feature"] == row["id"] for p in pending_rows)
+        row["problem"] = None if unsaved or reporting["state"] != "running" else \
+            catalog.problem(row, core.get("warmup"), models_status["items"],
+                            models_status["servers"])
+    # Flags from a core that stopped reporting say nothing about the running one.
+    drift = _protect_drift(sent, now_flags) if reporting["state"] == "running" else None
+    apply = targets.apply_info(state_dir, environ, platform, target)
     system = _setting_rows(catalog.SYSTEM, values, file_values, environ)
     events, counters, stages = activity.read(state_dir, limit=40, now=now)
     counter_rows = []
@@ -214,8 +341,15 @@ def build_status(state_dir, hostname, device_id, diykey_cfg, environ=None,
         counter_rows.append({"id": key, "label": label, "count": ok, "failed": failed})
     orchestrator = settings.summary(state_dir)
     services = targets.service_rows(state_dir, values, orchestrator=orchestrator,
-                                     environ=environ, platform=platform)
+                                     environ=environ, platform=platform,
+                                     runtime=runtime, now=now)
     return {
+        "attention": attention(reporting, modules, pending_rows, apply, drift,
+                               _failed_jobs(state_dir, environ)),
+        "core_reporting": reporting,
+        "apply": apply,
+        "protect_drift": drift,
+        "pending": pending_rows,
         "instance": {
             "hostname": hostname,
             "device_id": device_id,
@@ -229,9 +363,16 @@ def build_status(state_dir, hostname, device_id, diykey_cfg, environ=None,
         },
         "target": {**target, "error": env_error},
         "metrics": metrics,
+        # Empty when the metrics failed: that is not "this host has no reader".
+        "unread": system_stats.unread(metrics) if metrics else {},
+        "core": core,
         "queues": queues if isinstance(queues, dict) else {},
-        "models": models if isinstance(models, list) else [],
+        "models": models_status,
+        "cameras": cameras.listing(state_dir, values),
+        "cloud": cloud_view(state_dir),
+        "jobs": _recent_jobs(state_dir, environ),
         "modules": modules,
+        "hardware": catalog.hardware(),
         "system": system,
         "activity": {
             "counters": counter_rows,
@@ -257,8 +398,36 @@ def _send(handler, status, body, content_type="application/json"):
     handler.send_header(
         "Content-Security-Policy",
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+        "connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; "
         "form-action 'self'; frame-ancestors 'none'")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+# The page's fonts ship with it (SIL OFL, see fonts/OFL-*.txt): the key runs on the LAN and
+# must not fetch anything from outside to draw its page.
+FONT_DIR = os.path.join(_HERE, "fonts")
+FONTS = frozenset({"Geist.woff2", "GeistMono.woff2", "IBMPlexSans.woff2",
+                   "IBMPlexMono-400.woff2", "IBMPlexMono-500.woff2", "IBMPlexMono-600.woff2"})
+
+
+def _send_font(handler, name):
+    """One of FONTS; anything else is 404, so no other file can be read this way."""
+    body = None
+    if name in FONTS:
+        try:
+            with open(os.path.join(FONT_DIR, name), "rb") as f:
+                body = f.read()
+        except OSError:
+            pass
+    if body is None:
+        _json(handler, 404, {"error": "not found"})
+        return
+    handler.send_response(200)
+    handler.send_header("Content-Type", "font/woff2")
+    handler.send_header("Cache-Control", "max-age=604800")
+    handler.send_header("X-Content-Type-Options", "nosniff")
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body)
@@ -311,6 +480,99 @@ def _incoming_values(form):
     return incoming
 
 
+# --- Converter routes (convert_jobs.py): GET /api/convert/exporters, GET /api/convert/jobs,
+# POST /api/convert, POST /api/convert/cancel. do_POST has already checked token and CSRF.
+def _convert_ctx(state_dir, environ, platform):
+    return {"state_dir": state_dir, "environ": environ,
+            "docker": targets.detect(state_dir, environ, platform)["kind"] == "docker"}
+
+
+def cloud_view(state_dir):
+    """The AI services for the page: choices, sign-in and use so far, never a key or token."""
+    out = cloud_config.public(cloud_config.load(state_dir))
+    out["chatgpt"].update(chatgpt_auth.public(state_dir))
+    for name in cloud_config.SERVICES:
+        row = out[name]
+        row["connected"] = bool(row["url"] and row["model"]) if name == "other" else \
+            bool(row["key_set"] or row.get("signed_in"))
+    out["claude"]["model"] = out["claude"]["model"] or cloud_vision.CLAUDE_DEFAULT
+    out["chatgpt"]["model"] = out["chatgpt"]["model"] or cloud_vision.OPENAI_DEFAULT
+    out["status"] = cloud_vision.status(state_dir)
+    return out
+
+
+def cloud_post(path, body, state_dir):
+    """(HTTP status, reply) for the /api/cloud routes."""
+    try:
+        if path == "/api/cloud":
+            cloud_config.update(state_dir, body)
+        elif path == "/api/cloud/models":
+            name = body.get("service")
+            if name not in cloud_config.SERVICES:
+                return 400, {"ok": False, "error": "unknown service"}
+            return 200, {"ok": True, "models": cloud_vision.models(state_dir, name)}
+        elif path == "/api/cloud/chatgpt/start":
+            return 200, {"ok": True, "url": chatgpt_auth.start(
+                state_dir, another=body.get("another") is True)}
+        elif path == "/api/cloud/chatgpt/finish":
+            chatgpt_auth.finish(state_dir, body.get("address"))
+            # A plan has its own model list; the API's default may not be on it.
+            found = cloud_vision.models(state_dir, "chatgpt")
+            chosen = cloud_config.load(state_dir)["chatgpt"]["model"]
+            if found and chosen not in {m["id"] for m in found}:
+                cloud_config.update(state_dir, {"chatgpt": {"model": found[0]["id"]}})
+        elif path == "/api/cloud/chatgpt/signout":
+            confirmed = chatgpt_auth.sign_out(state_dir)
+            return 200, {"ok": True, "confirmed": confirmed, "cloud": cloud_view(state_dir)}
+        else:
+            return 404, {"ok": False, "error": "not found"}
+    except ValueError as e:
+        return 400, {"ok": False, "error": str(e)}
+    except (chatgpt_auth.AuthError, cloud_vision.CloudError) as e:
+        return 409, {"ok": False, "error": str(e), "cloud": cloud_view(state_dir)}
+    except OSError as e:
+        return 500, {"ok": False, "error": f"cannot save: {e.strerror or e}"}
+    return 200, {"ok": True, "cloud": cloud_view(state_dir)}
+
+
+def convert_get(handler, path, state_dir, environ, platform):
+    """True when path was a converter route (answered)."""
+    if path == "/api/convert/exporters":
+        _json(handler, 200, {"ok": True, "exporters": convert_jobs.exporters()})
+        return True
+    if path == "/api/convert/jobs":
+        _json(handler, 200, {"ok": True, "jobs": convert_jobs.recent(
+            n=10, **_convert_ctx(state_dir, environ, platform))})
+        return True
+    return False
+
+
+def convert_post(handler, path, state_dir, environ, platform):
+    """True when path was a converter route (answered)."""
+    if path not in ("/api/convert", "/api/convert/cancel"):
+        return False
+    body, error = _read_body(handler)
+    if error:
+        _json(handler, 413 if "large" in error else 400, {"ok": False, "error": error})
+        return True
+    ctx = _convert_ctx(state_dir, environ, platform)
+    try:
+        if path == "/api/convert":
+            job = convert_jobs.create(body.get("exporter"), body.get("ack") is True, **ctx)
+        else:
+            job = convert_jobs.cancel(body.get("id"), **ctx)
+    except convert_jobs.JobError as e:
+        _json(handler, e.status, {"ok": False, "error": str(e)})
+        return True
+    except OSError as e:
+        log.warning("conversion job folder: %s", e)
+        _json(handler, 500, {"ok": False, "error": f"cannot write the jobs folder: {e}"})
+        return True
+    _json(handler, 200, {"ok": True, "job": job})
+    return True
+# --- end Converter routes
+
+
 def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                  extra_hosts=(), environ=None, platform=None):
     if not ui_token:
@@ -350,6 +612,9 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
             if not self._host_ok():
                 return
             parsed = urlparse.urlsplit(self.path)
+            if parsed.path.startswith("/api/models"):  # model library block below
+                self._models_get(parsed)
+                return
             if parsed.path == "/api/status":
                 try:
                     body = build_status(state_dir, hostname, device_id, diykey_cfg,
@@ -366,11 +631,17 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                     return
                 query = urlparse.parse_qs(parsed.query)
                 name = (query.get("name") or ["core"])[0]
+                if name not in targets.LOG_NAMES:
+                    _json(self, 400, {"ok": False, "error": "unknown log"})
+                    return
                 try:
                     lines = int((query.get("lines") or ["120"])[0])
                 except ValueError:
                     lines = 120
-                _json(self, 200, targets.logs(state_dir, name, lines, environ, platform))
+                values = _effective_values(targets.detect(
+                    state_dir, environ, platform)["env_file"], environ)[0]
+                out = targets.logs(state_dir, name, lines, environ, platform, values)
+                _json(self, 200 if out["ok"] else 409, out)
                 return
             if parsed.path in ("/", "/index.html"):
                 token = _new_token()
@@ -378,21 +649,51 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                             .replace("{{HOSTNAME}}", html.escape(hostname))).encode()
                 _send(self, 200, body, "text/html; charset=utf-8")
                 return
+            if parsed.path.startswith("/fonts/"):
+                _send_font(self, parsed.path[len("/fonts/"):])
+                return
             if parsed.path == "/favicon.ico":
                 _send(self, 204, b"", "image/x-icon")
+                return
+            if convert_get(self, parsed.path, state_dir, environ, platform):
                 return
             _json(self, 404, {"error": "not found"})
 
         def do_POST(self):
             if not self._host_ok():
                 return
-            if not self._require_write_auth():
+            path = urlparse.urlsplit(self.path).path
+            if path.startswith("/api/models/"):  # model library block below
+                self._models_post(path)
+                return
+            if path == "/api/env/preview":
+                # Writes nothing, so it needs only the page token: someone without the
+                # access token can still copy the lines into a read-only diykey.env.
+                if not self._check_token(self.headers.get("X-CSRF-Token", "")):
+                    _json(self, 403, {"error": "invalid CSRF token"})
+                    return
+            elif not self._require_write_auth():
+                return
+            if path == "/api/unlock":
+                # Auth above is the whole check: the page asks before it stores a token.
+                _json(self, 200, {"ok": True})
+                return
+            if convert_post(self, path, state_dir, environ, platform):
                 return
             body, error = _read_body(self)
             if error:
                 _json(self, 413 if "large" in error else 400, {"error": error})
                 return
-            path = urlparse.urlsplit(self.path).path
+            if path == "/api/env/preview":
+                try:
+                    incoming = _incoming_values(body)
+                except envfile.EnvError as e:
+                    _json(self, 400, {"error": str(e)})
+                    return
+                target = targets.detect(state_dir, environ, platform)
+                values = _effective_values(target["env_file"], environ)[0]
+                _json(self, 200, catalog.preview(values, incoming))
+                return
             if path == "/api/config/clear":
                 settings.clear(state_dir)
                 _json(self, 200, {"ok": True, "summary": settings.summary(state_dir)})
@@ -419,7 +720,8 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                     if not target["env_writable"]:
                         _json(self, 409, {"error": target["note"]})
                         return
-                    changed, backup = envfile.write(target["env_file"], incoming)
+                    changed, backup = envfile.write(
+                        target["env_file"], incoming, mark_cleared=target["kind"] == "docker")
                 except envfile.EnvError as e:
                     _json(self, 400, {"error": str(e)})
                     return
@@ -431,9 +733,34 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                     out["restart"] = targets.restart(state_dir, environ, platform)
                 _json(self, 200, out)
                 return
+            if path == "/api/cloud" or path.startswith("/api/cloud/"):
+                _json(self, *cloud_post(path, body, state_dir))
+                return
+            if path == "/api/cameras":
+                try:
+                    cameras.rename(state_dir, body.get("id"), body.get("name", ""))
+                except ValueError as e:
+                    _json(self, 400, {"ok": False, "error": str(e)})
+                    return
+                except OSError as e:
+                    _json(self, 500, {"ok": False, "error": f"cannot save the name: {e}"})
+                    return
+                _json(self, 200, {"ok": True})
+                return
             if path == "/api/restart":
-                _json(self, 200, {"ok": True,
-                                  "restart": targets.restart(state_dir, environ, platform)})
+                service = str(body.get("service") or "core")
+                if service not in targets.RESTART_NAMES:
+                    _json(self, 400, {"ok": False, "error": "unknown service"})
+                    return
+                values = _effective_values(targets.detect(
+                    state_dir, environ, platform)["env_file"], environ)[0]
+                out = targets.restart(state_dir, environ, platform, service=service,
+                                      values=values)
+                if "error" in out:
+                    _json(self, 409, {"ok": False, "error": out["error"],
+                                      "hint": out["hint"]})
+                    return
+                _json(self, 200, {"ok": True, "restart": out})
                 return
             if path == "/api/test":
                 kind = str(body.get("kind") or "").strip()
@@ -456,6 +783,62 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                 _json(self, 200, {"ok": True})
                 return
             _json(self, 404, {"error": "not found"})
+
+        # ---- model library (models_lib.py, model_kinds.py) ----
+
+        def _models_args(self):
+            target = targets.detect(state_dir, environ, platform)
+            return {"environ": environ, "runtime": read_runtime(state_dir),
+                    "docker": target["kind"] == "docker"}, target["env_file"]
+
+        def _models_get(self, parsed):
+            args, env_file = self._models_args()
+            if parsed.path == "/api/models":
+                _json(self, 200, models_lib.listing(state_dir, env_file, **args))
+            elif parsed.path == "/api/models/servers":
+                _json(self, 200, models_lib.servers(models_lib.saved_values(env_file,
+                                                                            environ)))
+            else:
+                _json(self, 404, {"ok": False, "error": "not found"})
+
+        def _models_post(self, path):
+            if path not in ("/api/models/upload", "/api/models/delete"):
+                _json(self, 404, {"ok": False, "error": "not found"})
+                return
+            if not self._require_write_auth():
+                self.close_connection = True
+                return
+            args, env_file = self._models_args()
+            try:
+                if path == "/api/models/upload":
+                    query = urlparse.parse_qs(urlparse.urlsplit(self.path).query)
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        length = 0
+                    # The body streams to disk; MAX_BODY applies to JSON routes only.
+                    result = models_lib.upload(
+                        self.rfile, length, (query.get("kind") or [""])[0],
+                        (query.get("name") or [""])[0], state_dir,
+                        environ=environ, docker=args["docker"])
+                    _json(self, 200, result)
+                    return
+                body, error = _read_body(self)
+                if error:
+                    _json(self, 413 if "large" in error else 400, {"ok": False, "error": error})
+                    return
+                _json(self, 200, models_lib.delete(state_dir, env_file, body.get("id"),
+                                                   pending=body.get("pending"), **args))
+            except models_lib.ModelError as e:
+                # An upload refused before its body was read leaves the body on the socket.
+                self.close_connection = True
+                _json(self, e.status, {"ok": False, "error": str(e)})
+            except OSError as e:
+                self.close_connection = True
+                log.warning("model library: %s failed: %s", path, e)
+                _json(self, 500, {"ok": False, "error": f"the library folder failed: {e}"})
+
+        # ---- end of the model library block ----
     return Handler
 
 

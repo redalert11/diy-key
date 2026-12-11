@@ -12,7 +12,8 @@
 ARG ACCEL=cpu
 ARG WITH_CLIP=1
 
-FROM python:3.11-bookworm AS models
+# torch and the export requirements, shared by the models stage and the converter.
+FROM python:3.11-bookworm AS export-tools
 # torch takes a thread per core otherwise, and the build often shares the host with an NVR.
 ENV OMP_NUM_THREADS=8
 WORKDIR /src/scripts/model_export
@@ -29,6 +30,9 @@ RUN if [ "$WITH_CLIP" = 1 ]; then \
         && /clip-venv/bin/pip install --no-cache-dir -r requirements-clip.txt; \
     fi
 COPY scripts/model_export/ ./
+
+FROM export-tools AS models
+ARG WITH_CLIP
 RUN python export_yolov9.py /work /out
 # export_osnet.py and export_clip.py read these at ../../ from their own folder.
 COPY rknn_convert/bus.jpg /src/rknn_convert/
@@ -49,6 +53,18 @@ ARG WITH_PACKAGE=0
 RUN if [ "$WITH_PACKAGE" = 1 ]; then \
         python export_owlv2.py /work /out/package; \
     fi
+
+# The converter: runs the conversions the web console queues (scripts/model_export/run_job.py,
+# compose profile "convert"). Not part of the key's image.
+#   docker build -f docker/Dockerfile --target converter -t diy-key-converter .
+FROM export-tools AS converter
+COPY rknn_convert/bus.jpg /src/rknn_convert/
+COPY diykey/stage3_wss/reid_model.py /src/diykey/stage3_wss/
+COPY diykey/stage7_webui/convert_jobs.py /src/diykey/stage7_webui/
+ENV DIYKEY_CONVERT_JOBS=/convert-jobs \
+    DIYKEY_MODEL_LIBRARY=/models-lib \
+    PYTHONUNBUFFERED=1
+CMD ["python", "run_job.py"]
 
 FROM python:3.11-slim-bookworm AS base-cpu
 
@@ -112,6 +128,22 @@ RUN d=$(mktemp -d) && cd "$d" \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./*.deb \
     && rm -rf /var/lib/apt/lists/* "$d"
+# The NPU plugin needs Level Zero and Intel's NPU driver. 1.26.0 is the last release built for
+# glibc 2.35; later ones need 2.39. The firmware package stays out: the host kernel loads it.
+ARG NPU=https://github.com/intel/linux-npu-driver/releases/download/v1.26.0/linux-npu-driver-v1.26.0.20251125-19665715237-ubuntu2204.tar.gz
+ARG LEVEL_ZERO=https://github.com/oneapi-src/level-zero/releases/download/v1.24.2/level-zero_1.24.2+u22.04_amd64.deb
+RUN d=$(mktemp -d) && cd "$d" \
+    && curl -fsSL -o npu.tar.gz "$NPU" \
+    && curl -fsSL -o level-zero.deb "$LEVEL_ZERO" \
+    && printf '%s  %s\n' \
+       cfdbcc9adc1ea20d498ebd9cbdb5c212f6fc940e1034ef7a72e239a8636f653a npu.tar.gz \
+       7c304e93835d96025c90f6a3d8f2ce5edf142c24da9f4871113a4f0225fef22e level-zero.deb \
+       | sha256sum -c - \
+    && mkdir npu && tar -xzf npu.tar.gz -C npu \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./level-zero.deb \
+       $(find ./npu -name 'intel-driver-compiler-npu_*.deb' -o -name 'intel-level-zero-npu_*.deb') \
+    && rm -rf /var/lib/apt/lists/* "$d"
 COPY diykey/requirements*.txt ./
 RUN if [ ! -f requirements-openvino.txt ]; then \
         echo "ACCEL=openvino: diykey/requirements-openvino.txt is missing; this checkout has no OpenVINO support" >&2; \
@@ -139,4 +171,6 @@ ENV DIYKEY_IFACE=eth0 \
 ENV DIYKEY_CLIP=${WITH_CLIP}
 # openvino-telemetry 2026.5.0 and later honour this (its README, "Consent"); older ones ignore it.
 ENV OPENVINO_TELEMETRY_OPTOUT=1
+# run_all.py returns a setting cleared in the web console to the value above.
+RUN env | grep '^DIYKEY_' | sort > /opt/diy-key/image.env
 CMD ["python", "run_all.py", "--state-dir", "/state", "--skip-grpc"]

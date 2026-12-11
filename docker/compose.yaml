@@ -8,6 +8,8 @@
 #             namespace; it never restarts, so they survive each other's restarts.
 #   diykey    run_all.py: discovery UDP/10001, adopt HTTPS :8080, ucp4 to the console :7442,
 #             nl-search :7443, callbacks :7444.
+#   converter only with --profile convert: runs the model conversions the web console queues
+#             (scripts/model_export/run_job.py), on 8 CPUs at most, off the key's LAN address.
 #   postgres  Protect connects to :5432 on the same IP (SSL, no certificate check) as
 #             "unifi-protect" and migrates its AI-result schema there. Only
 #             the console may connect over TCP, and only with SSL (pg-entrypoint.sh). It shares
@@ -56,13 +58,41 @@ services:
       DIYKEY_MAC: ${DIYKEY_MAC:?set DIYKEY_MAC in .env}
       DIYKEY_DEVICE_ID: ${DIYKEY_DEVICE_ID:?set DIYKEY_DEVICE_ID in .env}
       DIYKEY_CONSOLE_HOST: ${DIYKEY_CONSOLE_HOST:?set DIYKEY_CONSOLE_HOST in .env}
-      # The local web UI writes this file; recreate the container to apply it.
+      # The web console writes this file; the key reads it each time it starts.
       DIYKEY_ENV_FILE: /config/diykey.env
+      # Shared with the converter: the web UI queues jobs here.
+      DIYKEY_CONVERT_JOBS: /convert-jobs
     volumes:
       - state:/state
       - pgsock:/var/run/postgresql
       - ./diykey.env:/config/diykey.env
       - ${DIYKEY_MODELS_DIR:-./models}:/models:ro
+      # Imported and converted models (DIYKEY_MODEL_LIBRARY defaults to /models-lib).
+      - ${DIYKEY_MODEL_LIBRARY_DIR:-./models-lib}:/models-lib
+      - convert-jobs:/convert-jobs
+
+  # Started by hand when the web UI has a conversion to run (docs/models.md):
+  #   docker compose --profile convert up -d converter
+  # The key cannot start it: it never gets the Docker socket. It has no ports and no LAN
+  # address, only a network of its own for the pinned downloads, and none of the key's state.
+  converter:
+    profiles: [convert]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: converter
+      args:
+        # As for the key, so the torch layers come from the same build cache.
+        WITH_CLIP: ${DIYKEY_WITH_CLIP:-1}
+    image: diy-key-converter:local
+    init: true
+    # A host with fewer cores must set this lower: Docker refuses more CPUs than the host has.
+    cpus: ${DIYKEY_CONVERT_CPUS:-8}
+    networks: [convert]
+    volumes:
+      - ${DIYKEY_MODEL_LIBRARY_DIR:-./models-lib}:/models-lib
+      - convert-jobs:/convert-jobs
+    security_opt: [no-new-privileges:true]
 
   postgres:
     image: pgvector/pgvector:0.8.0-pg17
@@ -90,6 +120,7 @@ secrets:
 # macvlan on the host NIC. To reuse a macvlan network you already have, replace this with
 #   lan: {external: true, name: <your network>}
 networks:
+  convert: {}
   lan:
     driver: macvlan
     driver_opts:
@@ -103,3 +134,4 @@ volumes:
   state:
   pgdata:
   pgsock:
+  convert-jobs:

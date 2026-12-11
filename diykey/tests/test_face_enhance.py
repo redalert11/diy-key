@@ -211,6 +211,11 @@ class FaceEnhanceTest(unittest.TestCase):
             self.assertIs(fe.enhance(src, session=FakeSession()), src)
         self.assertIn("no_detector", fe._logged)
 
+    def test_warm_up_fails_without_a_model(self):
+        with mock.patch.dict(os.environ, {fe.ENV_MODEL: "/nonexistent/gfpgan.onnx"}):
+            with self.assertRaisesRegex(RuntimeError, "no usable model"):
+                fe.warm_up()
+
     def test_missing_model_returns_original(self):
         src = _jpeg(64, 64)
         with mock.patch.dict(os.environ, {fe.ENV_MODEL: "/nonexistent/gfpgan.onnx"}):

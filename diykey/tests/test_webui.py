@@ -62,7 +62,7 @@ class TestBuildStatus(unittest.TestCase):
         self.assertTrue(status["instance"]["adopted"])
         self.assertEqual(status["instance"]["firmware"], "2.2.6")
         self.assertEqual(status["queues"]["all"]["running"], 1)
-        self.assertEqual(status["models"], ["second_verifier_mlabel"])
+        self.assertEqual(status["models"]["loaded"], ["second_verifier_mlabel"])
         self.assertTrue(status["orchestrator"]["report_key_set"])
         self.assertTrue(status["orchestrator"]["control_key_set"])
         blob = json.dumps(status)
@@ -71,8 +71,10 @@ class TestBuildStatus(unittest.TestCase):
 
     def test_status_has_the_new_sections(self):
         env_file = os.path.join(self.d, "diykey.env")
+        detector = os.path.join(self.d, "detector.onnx")
+        open(detector, "w").close()
         with open(env_file, "w") as f:
-            f.write("DIYKEY_FACE=1\nDIYKEY_RAM_MODEL=/models/detector.onnx\n")
+            f.write(f"DIYKEY_FACE=1\nDIYKEY_RAM_MODEL={detector}\n")
         with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
             status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.6"},
                                         environ={"DIYKEY_ENV_FILE": env_file},
@@ -88,6 +90,57 @@ class TestBuildStatus(unittest.TestCase):
         self.assertTrue(tags["on"])
         self.assertTrue(tags["ready"])
 
+    def test_core_passes_the_snapshot_fields_through(self):
+        path = os.path.join(self.d, "runtime.json")
+        with open(path) as f:
+            runtime = json.load(f)
+        runtime.update(workers=2, warmup={"CLIP": {"state": "ok", "seconds": 3.2}},
+                       feature_flags={"at": "2026-01-01T00:00:00Z", "flags": {"aiMode": "basic"}},
+                       not_a_core_field=1)
+        with open(path, "w") as f:
+            json.dump(runtime, f)
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.8"})
+        self.assertEqual(status["core"], {
+            "workers": 2, "warmup": {"CLIP": {"state": "ok", "seconds": 3.2}},
+            "feature_flags": {"at": "2026-01-01T00:00:00Z", "flags": {"aiMode": "basic"}}})
+        self.assertEqual(status["unread"], {})
+
+    def test_core_is_empty_without_a_snapshot(self):
+        os.remove(os.path.join(self.d, "runtime.json"))
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.8"})
+        self.assertEqual(status["core"], {})
+
+    def test_unread_lists_readings_without_a_reader(self):
+        metrics = {
+            "cpu": {"load": 30.0, "temperature": 60.0},
+            "gpu": {"load": None, "temperature": None},
+            "npu": {"load": None, "temperature": None},
+            "ram": {"totalKilobytes": 1024, "usedFraction": 0.5},
+            "storage": {"totalBytes": 2048, "usedBytes": 1024},
+        }
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value=metrics):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.8"})
+        self.assertEqual(sorted(status["unread"]), ["gpu.load", "gpu.temperature",
+                                                     "npu.load", "npu.temperature"])
+        self.assertEqual(status["unread"]["gpu.load"],
+                         webui.system_stats.SOURCES["gpu.load"])
+
+    def test_missing_model_is_not_ready(self):
+        env_file = os.path.join(self.d, "diykey.env")
+        with open(env_file, "w") as f:
+            f.write("DIYKEY_FACE_ENHANCE_MODEL=/nonexistent/gfpgan.onnx\n"
+                    "DIYKEY_FACE_MODELS=/nonexistent/faces\n")
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.6"},
+                                        environ={"DIYKEY_ENV_FILE": env_file},
+                                        platform="linux")
+        rows = {m["id"]: m for m in status["modules"]}
+        for mid in ("face", "enhance"):
+            self.assertTrue(rows[mid]["on"], mid)
+            self.assertFalse(rows[mid]["ready"], mid)
+
     def test_database_setting_reaches_the_services_view(self):
         env_file = os.path.join(self.d, "diykey.env")
         with open(env_file, "w") as f:
@@ -99,6 +152,28 @@ class TestBuildStatus(unittest.TestCase):
                                         platform="linux")
         db = next(s for s in status["services"] if s["id"] == "database")
         self.assertEqual(db["state"], "off")
+
+    def test_core_service_row_comes_from_the_snapshot(self):
+        path = os.path.join(self.d, "runtime.json")
+        with open(path) as f:
+            runtime = json.load(f)
+        runtime.update(process_mb=3072, started_at="2026-01-01T00:00:00Z")
+        with open(path, "w") as f:
+            json.dump(runtime, f)
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.8"},
+                                        environ={}, platform="linux")
+        core = next(s for s in status["services"] if s["id"] == "core")
+        self.assertEqual(core["state"], "running")
+        self.assertEqual(core["memory"], 3072 * 1024 * 1024)
+        self.assertTrue(core["uptime"])
+        os.remove(path)
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}):
+            status = webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.8"},
+                                        environ={}, platform="linux")
+        core = next(s for s in status["services"] if s["id"] == "core")
+        self.assertEqual(core["state"], "not reporting")
+        self.assertIsNone(core["memory"])
 
     def test_counters_are_numbers_when_events_exist(self):
         activity.record(self.d, "recognizeKeyFrames", camera="cam1", total_ms=100,
@@ -113,6 +188,124 @@ class TestBuildStatus(unittest.TestCase):
         self.assertEqual(rows["describe"]["count"], 0)
         self.assertEqual(rows["describe"]["failed"], 1)
         self.assertIsInstance(rows["tags"]["count"], int)
+
+    def _console_status(self, runtime_extra=None, env_lines="", environ=None):
+        path = os.path.join(self.d, "runtime.json")
+        if runtime_extra:
+            with open(path) as f:
+                runtime = json.load(f)
+            runtime.update(runtime_extra)
+            with open(path, "w") as f:
+                json.dump(runtime, f)
+        env_file = os.path.join(self.d, "diykey.env")
+        with open(env_file, "w") as f:
+            f.write(env_lines)
+        env = {"DIYKEY_ENV_FILE": env_file, "DIYKEY_CONTAINER": "1", **(environ or {})}
+        with mock.patch.object(webui.system_stats, "collect_instant_metrics", return_value={}), \
+             mock.patch.object(webui, "convert_jobs", None):
+            return webui.build_status(self.d, "diy-key-1", "dev-1", {"fw_version": "2.2.8"},
+                                      environ=env, platform="linux")
+
+    def test_console_fields(self):
+        status = self._console_status(
+            {"warmup": {"LPR": {"state": "failed",
+                                "error": "OSError('OCR model not found: cct')\\nmore"}},
+             "feature_flags": {"at": "2026-01-01T00:00:00Z", "flags": {
+                 "supportFaceRecognition": {"enabled": False, "version": "v1"},
+                 "supportImageSearch": {"enabled": True, "version": "v1"}}}},
+            env_lines="DIYKEY_FACE_MIN_PX=80\n")
+        self.assertEqual(status["core_reporting"]["state"], "running")
+        self.assertEqual(status["apply"]["runtime"], "docker")
+        self.assertEqual(status["pending"], [{"key": "DIYKEY_FACE_MIN_PX", "feature": "face",
+                                              "label": "Smallest face"}])
+        self.assertEqual(status["protect_drift"], {
+            "flag": "supportFaceRecognition", "label": "face recognition", "sent": False,
+            "now": True, "at": "2026-01-01T00:00:00Z", "flags": ["supportFaceRecognition"]})
+        items = {item["id"]: item for item in status["attention"]}
+        self.assertEqual(list(items), ["model-failed:lpr", "pending-restart", "protect-drift"])
+        self.assertEqual(items["model-failed:lpr"]["level"], "bad")
+        self.assertEqual(items["model-failed:lpr"]["detail"],
+                         "OSError('OCR model not found: cct')")
+        self.assertEqual(items["model-failed:lpr"]["action"],
+                         {"kind": "feature", "target": "lpr"})
+        self.assertIn("when the container is recreated", items["pending-restart"]["detail"])
+        self.assertIn("Smallest face", items["pending-restart"]["detail"])
+        self.assertEqual(items["protect-drift"]["action"],
+                         {"kind": "protect", "target": "supportFaceRecognition"})
+        rows = {m["id"]: m for m in status["modules"]}
+        self.assertEqual(rows["lpr"]["fail_reason"], "OSError('OCR model not found: cct')")
+        self.assertEqual(rows["clip"]["protect_flag"],
+                         {"name": "supportImageSearch", "sent": True, "now": True})
+        self.assertEqual(rows["tags"]["model_slots"][0]["key"], "DIYKEY_RAM_MODEL")
+        self.assertEqual(rows["tags"]["model_slots"][0]["kind"], "coco-detector")
+        core = next(s for s in status["services"] if s["id"] == "core")
+        self.assertIn("restart", core["actions"])
+
+    def test_all_good_has_no_attention(self):
+        status = self._console_status()
+        self.assertEqual(status["attention"], [])
+        self.assertIsNone(status["protect_drift"])
+        self.assertEqual(status["pending"], [])
+
+    def test_a_silent_core_hides_drift(self):
+        status = self._console_status({
+            "written_at": "2026-01-01T00:00:00Z",
+            "feature_flags": {"at": "2026-01-01T00:00:00Z", "flags": {
+                "supportFaceRecognition": {"enabled": False}}}})
+        self.assertEqual(status["core_reporting"]["state"], "stale")
+        self.assertIsNone(status["protect_drift"])
+        self.assertEqual([i["id"] for i in status["attention"]], ["core-silent"])
+        self.assertEqual(status["attention"][0]["action"], {"kind": "restart", "target": "core"})
+        os.remove(os.path.join(self.d, "runtime.json"))
+        status = self._console_status()
+        self.assertEqual(status["core_reporting"], {"state": "not reporting", "age_s": None})
+        self.assertEqual(status["attention"][0]["detail"], "It has written no status.")
+
+    def test_protect_drift(self):
+        now = {flag: True for flag in webui.catalog.FLAG_LABELS}
+        self.assertIsNone(webui._protect_drift(None, now))
+        self.assertIsNone(webui._protect_drift({"flags": {"aiMode": "basic"}}, now))
+        sent = {"at": "t", "flags": {"supportTts": {"enabled": False},
+                                     "supportDeepMode": False}}
+        out = webui._protect_drift(sent, now)
+        self.assertEqual(out["flag"], "supportTts")
+        self.assertEqual(out["flags"], ["supportTts", "supportDeepMode"])
+
+    def test_failed_jobs(self):
+        records = [{"id": "j1", "exporter": "osnet", "state": "failed",
+                    "error": "sha256 mismatch\ntrace"},
+                   {"id": "j2", "exporter": "e5", "status": {"state": "failed", "error": "x"}},
+                   {"id": "j3", "exporter": "e5", "state": "done"}, "junk"]
+        fake = mock.Mock(recent=lambda state_dir, environ=None: records)
+        with mock.patch.object(webui, "convert_jobs", fake):
+            jobs = webui._failed_jobs(self.d)
+        self.assertEqual(jobs, [{"id": "j1", "exporter": "osnet", "error": "sha256 mismatch"},
+                                {"id": "j2", "exporter": "e5", "error": "x"}])
+        broken = mock.Mock(recent=mock.Mock(side_effect=OSError("gone")))
+        with mock.patch.object(webui, "convert_jobs", broken):
+            self.assertEqual(webui._failed_jobs(self.d), [])
+        with mock.patch.object(webui, "convert_jobs", None):
+            self.assertEqual(webui._failed_jobs(self.d), [])
+
+    def test_attention_order_and_jobs(self):
+        reporting = {"state": "stale", "age_s": 130.0}
+        modules = [{"id": "tags", "name": "Object tags", "fail_reason": "bad model"},
+                   {"id": "ssv", "name": "SSV", "fail_reason": "bad model", "follows": "tags"}]
+        apply = {"takes_effect": "when the key restarts"}
+        drift = {"flag": "supportTts", "sent": True, "now": False}
+        items = webui.attention(reporting, modules,
+                                [{"key": "K", "feature": "face", "label": "A"},
+                                 {"key": "L", "feature": "face", "label": "B"}],
+                                apply, drift,
+                                [{"id": "j1", "exporter": "osnet", "error": "boom"}])
+        self.assertEqual([i["id"] for i in items], ["core-silent", "model-failed:tags",
+                                                    "job-failed:j1", "pending-restart",
+                                                    "protect-drift"])
+        self.assertEqual(items[0]["detail"], "Its last status is 2 m old.")
+        self.assertEqual(items[2]["action"], {"kind": "job", "target": "j1"})
+        self.assertEqual(items[3]["detail"],
+                         "2 saved settings wait to take effect when the key restarts: A, B.")
+        self.assertIn("supportTts: true", items[4]["detail"])
 
     def test_csrf_tokens(self):
         token = webui._new_token()
@@ -224,6 +417,18 @@ class TestHTTP(unittest.TestCase):
                          "https://orch.example/api/v1/report")
         self.assertNotIn("diyo_secret", raw.decode())
 
+    def test_fonts_come_from_the_key(self):
+        req = request.Request(self.base + "/fonts/Geist.woff2")
+        with request.urlopen(req, timeout=5) as r:
+            self.assertEqual(r.headers["Content-Type"], "font/woff2")
+            self.assertEqual(r.read()[:4], b"wOF2")
+        for bad in ("/fonts/OFL-Geist.txt", "/fonts/../webui.py", "/fonts/%2e%2e/webui.py"):
+            with self.assertRaises(request.HTTPError) as ctx:
+                self._get(bad)
+            self.assertEqual(ctx.exception.code, 404, bad)
+        with request.urlopen(self.base + "/", timeout=5) as r:
+            self.assertIn("font-src 'self'", r.headers["Content-Security-Policy"])
+
     def test_post_requires_the_access_token(self):
         token = self._csrf()
         for bad in ("", "wrong"):
@@ -232,6 +437,16 @@ class TestHTTP(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 401)
         status, _ = self._post("/api/config/clear", {}, token)
         self.assertEqual(status, 200)
+
+    def test_unlock_checks_the_token_and_changes_nothing(self):
+        token = self._csrf()
+        with self.assertRaises(request.HTTPError) as ctx:
+            self._post("/api/unlock", {}, token, ui_token="wrong")
+        self.assertEqual(ctx.exception.code, 401)
+        before = sorted(os.listdir(self.d))
+        status, out = self._post("/api/unlock", {}, token)
+        self.assertEqual((status, out), (200, {"ok": True}))
+        self.assertEqual(sorted(os.listdir(self.d)), before)
 
     def test_rebinding_host_is_refused(self):
         with self.assertRaises(request.HTTPError) as ctx:
@@ -297,6 +512,31 @@ class TestHTTP(unittest.TestCase):
                 self._post("/api/env", {"values": {"DIYKEY_FACE": "0"}}, token)
         self.assertEqual(ctx.exception.code, 409)
 
+    def test_env_preview_writes_nothing_and_needs_no_access_token(self):
+        with open(self.env_file, "w") as f:
+            f.write("DIYKEY_FACE=1\n")
+        token = self._csrf()
+        with mock.patch.object(webui.targets, "detect", return_value={
+                "env_writable": False, "note": "not mounted", "env_file": self.env_file}):
+            status, out = self._post("/api/env/preview", {"values": {
+                "DIYKEY_FACE": "0", "DIYKEY_STT_API_KEY": ""}}, token, ui_token="")
+        self.assertEqual(status, 200)
+        self.assertEqual(out["lines"], [{"key": "DIYKEY_FACE", "value": "0", "secret": False}])
+        self.assertIn("Turns off Faces.", out["effects"])
+        with open(self.env_file) as f:
+            self.assertEqual(f.read(), "DIYKEY_FACE=1\n")
+        with self.assertRaises(request.HTTPError) as ctx:
+            self._post("/api/env/preview", {"values": {}}, "stale", ui_token="")
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_status_offers_device_choices(self):
+        status, raw = self._get("/api/status")
+        body = json.loads(raw)
+        self.assertIn("cpu", body["hardware"])
+        rows = {m["id"]: m for m in body["modules"]}
+        self.assertIn("DIYKEY_REID_DEVICE", rows["reid"]["device"]["keys"])
+        self.assertTrue(rows["reid"]["device"]["choices"][0]["available"])
+
     def test_env_unknown_key_is_rejected(self):
         token = self._csrf()
         with self.assertRaises(request.HTTPError) as ctx:
@@ -324,6 +564,37 @@ class TestHTTP(unittest.TestCase):
                                             {"X-UI-Token": self.ui_token})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)["text"], "hello")
+
+    def test_logs_route(self):
+        headers = {"X-UI-Token": self.ui_token}
+        with self.assertRaises(request.HTTPError) as ctx:
+            self._get_headers("/api/logs?name=bogus", headers)
+        self.assertEqual(ctx.exception.code, 400)
+        refused = {"ok": False, "text": "", "source": "",
+                   "error": "Docker keeps the database's log; the key can't read it",
+                   "hint": "docker compose logs -f postgres"}
+        with mock.patch.object(webui.targets, "logs", return_value=refused) as logs:
+            with self.assertRaises(request.HTTPError) as ctx:
+                self._get_headers("/api/logs?name=database&lines=50", headers)
+        self.assertEqual(ctx.exception.code, 409)
+        self.assertEqual(json.load(ctx.exception)["hint"], "docker compose logs -f postgres")
+        self.assertEqual(logs.call_args[0][1:3], ("database", 50))
+
+    def test_restart_a_model_server(self):
+        token = self._csrf()
+        with self.assertRaises(request.HTTPError) as ctx:
+            self._post("/api/restart", {"service": "postgres"}, token)
+        self.assertEqual(ctx.exception.code, 400)
+        refused = {"ok": False, "scheduled": False, "error": "The key has no Docker socket",
+                   "hint": "docker compose restart vlm", "message": "x"}
+        with mock.patch.object(webui.targets, "restart", return_value=refused) as restart:
+            with self.assertRaises(request.HTTPError) as ctx:
+                self._post("/api/restart", {"service": "vlm"}, token)
+        self.assertEqual(ctx.exception.code, 409)
+        self.assertEqual(json.load(ctx.exception), {
+            "ok": False, "error": "The key has no Docker socket",
+            "hint": "docker compose restart vlm"})
+        self.assertEqual(restart.call_args.kwargs["service"], "vlm")
 
     def test_restart_endpoint(self):
         token = self._csrf()

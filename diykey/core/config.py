@@ -110,6 +110,32 @@ def get_bool(cfg, key):
     return str(cfg.get(key, "")).strip().lower() in ("1", "true", "yes", "on")
 
 
+# What turns a DIYKEY_* capability switch off. Blank counts as off for a switch, but as
+# unset for a model path.
+OFF_VALUES = ("", "0", "off", "false", "no")
+_off_logged = set()
+
+
+def switched_off(value):
+    """True when a setting is present and says off (blank included)."""
+    return value is not None and value.strip().lower() in OFF_VALUES
+
+
+def model_path(key, env=None, what="model"):
+    """The expanded path in a model setting, or "" when it is unset, blank or an off value.
+
+    DIYKEY_RAM_MODEL=0 both hides capabilities from Protect and names the model, so a loader
+    must never open "0" as a file; an off value is logged once per key instead."""
+    env = os.environ if env is None else env
+    raw = (env.get(key) or "").strip()
+    if raw.lower() in OFF_VALUES:
+        if raw and key not in _off_logged:
+            _off_logged.add(key)
+            logging.getLogger("diykey.config").info("%s turned off by %s=%s", what, key, raw)
+        return ""
+    return os.path.expanduser(raw)
+
+
 # Secrets that appear in logged payloads/headers: the console's password,
 # adoption tokens and console-session cookies.
 _REDACTIONS = [

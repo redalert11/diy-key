@@ -31,6 +31,62 @@ Some choices are fixed by Protect, not by diy-key: Find Anything stores 768-d CL
 it needs a ViT-L/14 CLIP; re-ID vectors are 512-d (OSNet); Deep Analysis search asks for
 multilingual-e5-small by name and stores its 384-d vectors.
 
+## Converting from the console
+
+The web console's model library can run the exporters above for you: **Import or convert…**,
+**Convert**, pick the exporter, **Start conversion**. YOLOv9 (GPL-3.0) and GFPGAN (third-party
+notices, non-commercial weights) ask you to tick their licence note first. The job card shows
+the step (download, verify, export, check, install), the last log lines, and Cancel. The result
+goes into the model library as a folder with a `model.json` (kind, files, sha256, source
+`convert:<exporter>`, licence, pinned source), and the feature's model drop-down lists it.
+
+The exporters need torch, which the key's image does not have, so a separate **converter** runs
+them. The key never starts it: start it yourself when a job says it is waiting for one. It takes
+one job at a time, runs the exporter under `nice -n 15` with at most 8 threads, and downloads
+only the pinned sources, each checked against its sha256. It needs internet access while it
+downloads.
+
+| Exporter | Output | Download | Memory |
+|---|---|---|---|
+| `export_osnet.py` | 9.5 MB | 17 MB | — |
+| `export_yolov9.py` | 28 MB | weights and a git checkout | — |
+| `export_gfpgan.py` | 342 MB | 349 MB | about 3 GB |
+| `export_owlv2.py` | 343 MB | 0.6 GB | about 4 GB |
+| `export_clip.py` | 860 MB | 1.7 GB | about 6 GB |
+| `export_ram_plus.py` | 1.85 GB | about 3 GB | several GB |
+
+**Docker.** The converter is the `converter` service, under the compose profile `convert`, built
+from the Dockerfile's `converter` target (the stage that builds the image's models). It shares
+two folders with the key: the jobs volume (`/convert-jobs`) and the model library
+(`DIYKEY_MODEL_LIBRARY_DIR`, default `docker/models-lib`, mounted at `/models-lib`). It has no
+ports, no Docker socket, none of the key's state, and its own network instead of the key's LAN
+address.
+
+```bash
+docker compose --profile convert up -d converter    # start; it waits for jobs
+docker compose logs -f converter
+docker compose --profile convert stop converter      # when you are done
+```
+
+It uses at most 8 CPUs; on a host with fewer, set `DIYKEY_CONVERT_CPUS` in `.env` (Docker refuses
+more CPUs than the host has). Stopping it during a job marks the job failed; Retry runs it again.
+
+**macOS and Linux.** Run the converter from a checkout, in the export venv from
+[scripts/model_export/README.md](../scripts/model_export/README.md#setup), with the console's
+jobs folder (`<state-dir>/convert-jobs`, or `DIYKEY_CONVERT_JOBS`) and model library
+(`<state-dir>/models`, or `DIYKEY_MODEL_LIBRARY`). The waiting job's card shows the command with
+this instance's paths:
+
+```bash
+~/model-export-venv/bin/python scripts/model_export/run_job.py \
+    --jobs ~/.diy-key/<instance>/convert-jobs --library ~/.diy-key/<instance>/models \
+    --clip-python ~/clip-export-venv/bin/python
+```
+
+`--clip-python` is only needed for CLIP, which exports from its own venv. Ctrl-C stops it. The
+downloads stay in `<jobs>/.work/` after a failed job, so a retry does not fetch them again; a
+job that succeeds or is cancelled removes them.
+
 ## Licence plates
 
 Plates go through fast-alpr: a plate detector, then an OCR model that reads the text.

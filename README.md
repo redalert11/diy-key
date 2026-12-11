@@ -261,7 +261,7 @@ cleared. `DIYKEY_ORCHESTRATOR=0` disables the reporter child.
 | `DIY_ORCHESTRATOR_ENDPOINT` | env | Full report URL, `https://orch.example/api/v1/report` |
 | `DIY_ORCHESTRATOR_KEY` | env | Report key, `diyo_<id>_<secret>` |
 | `DIY_ORCHESTRATOR_CONTROL_KEY` | no | Control key; enables the poll loop and `host.reboot` |
-| `DIY_ORCHESTRATOR_INTERVAL` | no | Report period in seconds, default 30 |
+| `DIY_ORCHESTRATOR_INTERVAL` | no | Report period in seconds (1 to 86400), default 30 |
 | `DIY_ORCHESTRATOR_CA` | no | CA bundle for a private orchestrator certificate |
 | `DIY_ORCHESTRATOR_COMMANDS_ENDPOINT` | no | Commands URL when it is not the report URL with `/report` → `/commands` |
 

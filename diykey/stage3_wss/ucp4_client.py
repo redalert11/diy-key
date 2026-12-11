@@ -54,6 +54,7 @@ import firmware  # noqa: E402
 import ram_tagger  # noqa: E402
 import nl_search  # noqa: E402
 import clip_embed  # noqa: E402
+import cloud_vision  # noqa: E402
 import e5_embed  # noqa: E402
 import rerank_server  # noqa: E402
 import reid_model  # noqa: E402
@@ -64,6 +65,7 @@ import lpr  # noqa: E402
 import face_enhance  # noqa: E402
 import vlm_describe  # noqa: E402
 import scene_memory  # noqa: E402
+import ov_session  # noqa: E402
 import package_detect  # noqa: E402
 import speech_to_text  # noqa: E402
 import pg_access  # noqa: E402
@@ -96,7 +98,6 @@ _runtime_console_host = ""
 # supportFaceRecognition/LicensePlateRecognition/AiSummary/RecognizeAnything/FaceEnhancement
 # (and RetroactiveProcessing from fw 1.3.9) with enabled=true (Protect M/643837:52-67), so an
 # unsupported feature is sent explicitly as {"enabled": false}.
-_OFF_VALUES = ("", "0", "off", "false", "no")
 
 
 def _truthy(value):
@@ -114,8 +115,7 @@ def _enabled(env, key):
     decide what is dispatched. Missing models fail the individual task, not the device, so
     the default matches the hardware; set the key to 0/off to hide a capability instead.
     """
-    value = env.get(key)
-    return value is None or value.strip().lower() not in _OFF_VALUES
+    return not config.switched_off(env.get(key))
 
 
 def _deep_flags(env, vlm):
@@ -132,6 +132,7 @@ def _feature_flags(env=None):
     # unset we still advertise it, like the firmware; setting it to an unsupported backend
     # is an explicit override and hides the flag.
     vlm = (env.get("DIYKEY_VLM") or "").strip().lower() in vlm_describe.RUNNERS
+    stt = _feature(speech_to_text.enabled(env))
     return {
         "supportPoseEstimation": _feature(True),
         # Gates the Person class in Second Stage Verification: Protect builds the NVR's in-memory
@@ -146,9 +147,11 @@ def _feature_flags(env=None):
         "supportFaceRecognition": _feature(_enabled(env, "DIYKEY_FACE")),
         "supportLicensePlateRecognition": _feature(_enabled(env, "DIYKEY_LPR")),
         "supportAiSummary": _feature("DIYKEY_VLM" not in env or vlm),
-        # Speech to text, despite the name: FEATURE_TYPE_CONFIG maps it to supportTts, and
-        # without it the UI hides the Speech to Text policy (IS-STT). Off unless DIYKEY_STT is set.
-        "supportTts": _feature(speech_to_text.enabled(env)),
+        # Speech to text, off unless DIYKEY_STT is set. Protect 7.3 reads it as supportTts
+        # (FEATURE_TYPE_CONFIG); 7.4.114 reads supportStt and turns a missing one on, so both
+        # are sent or a key with STT off would still get speechToText tasks.
+        "supportTts": stt,
+        "supportStt": dict(stt),
         # Deep Understanding (Protect M/59223:106-117, M/643837:69-72: plain booleans, absent
         # reads false; supportVlm is the legacy alias, kept in sync). isDeepModeCapable
         # (M/387031:24) is what lets Protect send modelMode "deep" and, once the NVR's deepUnderstandingSettings
@@ -177,6 +180,8 @@ def _feature_flags(env=None):
 
 # Set by changeAiInferAgentSettings {modelMode}; Protect reads it back as featureFlags.aiMode.
 _ai_mode = "basic"
+# The featureFlags of the last getInfo reply, {"at", "flags"}; None until Protect asks.
+_sent_flags = None
 # The rest of changeAiInferAgentSettings: updateAiSettings sends enableFaceRecognize,
 # enableLprRecognize, enableRAM, enableSTT, enableFaceEnhance, deepModeSupported and region
 # (no modelMode) on every connect and whenever the NVR's AI settings change (Protect
@@ -754,18 +759,93 @@ def _queue_snapshot():
     return out
 
 
+def _ram_model_set(env):
+    """DIYKEY_RAM_MODEL names a model; 0/off is the switch that hides tagging (_enabled)."""
+    return not config.switched_off(env.get("DIYKEY_RAM_MODEL") or "")
+
+
+def _module_states(env=None):
+    """Which AI modules this process runs, by the same checks the tasks use. The web UI
+    shows these instead of guessing from the environment."""
+    env = os.environ if env is None else env
+    return {
+        "tags": _ram_model_set(env),
+        "clip": clip_embed.enabled(env),
+        "reid": bool((env.get("DIYKEY_REID_MODEL") or "").strip()),
+        "face": _enabled(env, "DIYKEY_FACE"),
+        "enhance": _enabled(env, "DIYKEY_FACE_ENHANCE"),
+        "lpr": _enabled(env, "DIYKEY_LPR") and lpr.lpr_available(),
+        "package": package_detect.enabled(env),
+        "e5": e5_embed.enabled(env),
+        "rerank": rerank_server.enabled(env),
+        "vlm": (env.get("DIYKEY_VLM") or "off").strip().lower() in vlm_describe.RUNNERS,
+        "stt": speech_to_text.enabled(env),
+    }
+
+
+# Settings the snapshot reads, parsed once: their parsers warn on a bad value, and the
+# snapshot is written every 5 s.
+_snapshot_static = {}
+
+
+def _runtime_static():
+    if not _snapshot_static:
+        _snapshot_static.update(workers=max(1, _env_number("DIYKEY_TASK_WORKERS", 1)),
+                                budget=int(_psql_budget_bytes()))
+    return _snapshot_static
+
+
+def _runtime_extra():
+    """The snapshot's web UI sections (runtime_snapshot.OPTIONAL)."""
+    sent = _sent_flags
+    static = _runtime_static()
+    return {
+        "started_at": runtime_snapshot.iso(PROCESS_START),
+        "search_socket": _nl_ws is not None,
+        "workers": static["workers"],
+        "fast_lane": _fast_lane_count(),
+        "process_mb": round(_footprint_mb() or 0) or None,
+        "feature_flags": dict(sent, flags=dict(sent["flags"])) if sent else None,
+        "protect_settings": dict(_ai_settings),
+        "modules": _module_states(),
+        "warmup": {k: dict(v) for k, v in list(_warmup.items())},
+        "stages": _recognize_stages.summary(),
+        # used_fraction is None until PostgreSQL first answers.
+        "search_db": {"used_fraction": _psql_usage(), "budget_bytes": static["budget"]},
+    }
+
+
+_extra_failed = False
+
+
+def _write_runtime_snapshot(state_dir):
+    """One runtime.json. The web UI's sections are extra: if building them fails, the
+    reporter's fields are still written."""
+    global _extra_failed
+    try:
+        extra = _runtime_extra()
+        _extra_failed = False
+    except Exception:
+        if not _extra_failed:
+            log.exception("runtime snapshot: web UI fields failed; writing the rest")
+        _extra_failed = True
+        extra = {}
+    runtime_snapshot.write(
+        state_dir,
+        connected=bool(_runtime_connected and _runtime_connected.is_set()),
+        console_host=_runtime_console_host,
+        ai_mode=_ai_mode,
+        queues=_queue_snapshot(),
+        models=sorted(_ai_feature_metrics()),
+        **extra,
+    )
+
+
 def _runtime_snapshot_loop(state_dir):
-    """Write the cross-process snapshot the orchestrator reporter reads."""
+    """Write the cross-process snapshot the orchestrator reporter and the web UI read."""
     while True:
         try:
-            runtime_snapshot.write(
-                state_dir,
-                connected=bool(_runtime_connected and _runtime_connected.is_set()),
-                console_host=_runtime_console_host,
-                ai_mode=_ai_mode,
-                queues=_queue_snapshot(),
-                models=sorted(_ai_feature_metrics()),
-            )
+            _write_runtime_snapshot(state_dir)
         except Exception:
             log.exception("runtime snapshot write failed")
         time.sleep(5)
@@ -911,13 +991,27 @@ def _support_file(device_info):
     return buf.getvalue()
 
 
+def _getinfo_feature_flags():
+    """getInfo's featureFlags. Kept as last sent, so the web UI shows what Protect has, not
+    a recomputation."""
+    global _sent_flags
+    desc_hash = config.read_describe_prompts(STATE_DIR).get("configHash")
+    flags = _feature_flags()
+    flags = {**flags,
+             # Protect clamps anything but "deep" to basic (M/643837:72) and only
+             # sends deep to a capable key, so never echo "deep" we don't support.
+             "aiMode": _ai_mode if flags["supportDeepMode"] else "basic",
+             **({"describeConfigHash": desc_hash} if desc_hash else {})}
+    _sent_flags = {"at": runtime_snapshot.iso(), "flags": flags}
+    return flags
+
+
 def handle_action(head, body, device_info):
     global _ai_mode, _latest_fw
     action = head.get("action")
     log.info("<<< controller action=%r head=%s body=%s", action, head, body)
 
     if action == "getInfo":
-        desc_hash = config.read_describe_prompts(STATE_DIR).get("configHash")
         return {
             "mac": device_info["mac_nosep"],
             "type": device_info["type"],
@@ -936,11 +1030,7 @@ def handle_action(head, body, device_info):
             # The console's host, not ours (used to build upload URLs).
             "connectionHost": device_info.get("console_host") or device_info["ip"],
             "poeType": "802.3bt",  # Protect sets requiredPoeType 802.3bt for an AI Key
-            "featureFlags": {**(flags := _feature_flags()),
-                             # Protect clamps anything but "deep" to basic (M/643837:72) and only
-                             # sends deep to a capable key, so never echo "deep" we don't support.
-                             "aiMode": _ai_mode if flags["supportDeepMode"] else "basic",
-                             **({"describeConfigHash": desc_hash} if desc_hash else {})},
+            "featureFlags": _getinfo_feature_flags(),
         }
     if action == "getSupportInfo":
         return _support_file(device_info)
@@ -1454,20 +1544,56 @@ def _mem_note(before):
     return f", {after - before:+.0f} MB (process {after:.0f} MB)"
 
 
+# Startup load of each model, for the web UI: {name: {"state": loading|ok|failed, ...}}.
+_warmup = {}
+
+
+def _runs_on(name):
+    """Where a loaded model runs, or "": a device that can't take a model falls back to the CPU
+    with only a log line, so the setting doesn't say."""
+    tagger = _tagger or None
+    session = {"detector": getattr(tagger, "session", None),
+               "RAM++": getattr(getattr(tagger, "plus", None), "_session", None)}.get(name)
+    if session is not None:
+        return getattr(session, "description", None) or "onnxruntime " + \
+            str(session.get_providers()[0]).replace("ExecutionProvider", "")
+    if name == "re-ID":
+        return reid_model.where
+    if name == "package":
+        return getattr(package_detect._detector, "where", None) or ""
+    owner = {"CLIP": clip_embed, "e5": e5_embed, "rerank": rerank_server}.get(name)
+    return getattr(getattr(owner, "_model", None), "description", "")
+
+
+def _warm_result(name, state, seconds=None, error=None):
+    entry = {"state": state}
+    if state == "ok":
+        where = _runs_on(name)
+        if isinstance(where, str) and where:
+            entry["where"] = where[:120]
+    if seconds is not None:
+        entry["seconds"] = round(seconds, 1)
+    if error:
+        entry["error"] = config.redact(error)[:300]
+    _warmup[name] = entry
+
+
 def _warm_one(name, fn):
+    _warm_result(name, "loading")
     try:
         t0, m0 = time.monotonic(), _footprint_mb()
         fn()
         log.info("%s warm-up took %.1f s%s", name, time.monotonic() - t0, _mem_note(m0))
+        _warm_result(name, "ok", time.monotonic() - t0)
     except Exception as e:  # noqa: BLE001 -- the first task will load it or report it
         log.warning("%s warm-up failed: %r", name, e)
+        _warm_result(name, "failed", error=repr(e))
 
 
 def _warm_models():
     """Load every enabled model at startup, one at a time, RAM++ (the slowest) last. Live
     2026-11-09 15:45: an on-demand summary loaded SmolVLM first, took 18 s against Protect's
     15 s limit and got "Invalid upload token"."""
-    import cv2
     import numpy as np
     blank = np.zeros((256, 256, 3), np.uint8)
     log.info("warm-up start: process %s MB", f"{_footprint_mb() or 0:.0f}")
@@ -1480,17 +1606,16 @@ def _warm_models():
         _warm_one("e5", lambda: e5_embed.query_embed("warm up"))
     if rerank_server.enabled():
         _warm_one("rerank", rerank_server.warm_up)
-    if vlm_describe.enabled():
+    if vlm_describe.enabled() and os.environ.get("DIYKEY_VLM", "").strip().lower() != "cloud":
         _warm_one("VLM", lambda: vlm_describe.describe(blank))
     if speech_to_text.enabled():
         _warm_one("STT", speech_to_text.warm_up)
     if reid_model.enabled():
         _warm_one("re-ID", lambda: reid_model.embed(blank))
     if _enabled(os.environ, "DIYKEY_FACE"):
-        _warm_one("face", lambda: (face_recog._models.infer_fn() or (lambda _: None))(blank))
+        _warm_one("face", lambda: _warm_face(blank))
     if _enabled(os.environ, "DIYKEY_FACE_ENHANCE"):
-        _warm_one("face enhance",
-                  lambda: face_enhance.enhance(cv2.imencode(".jpg", blank)[1].tobytes()))
+        _warm_one("face enhance", face_enhance.warm_up)
     if _enabled(os.environ, "DIYKEY_LPR") and lpr.lpr_available():
         _warm_one("LPR", lambda: lpr._alpr_reader(blank))
     if package_detect.enabled():
@@ -1498,26 +1623,45 @@ def _warm_models():
     _warm_ram_plus()
 
 
+def _warm_face(blank):
+    """Raises when the face models are missing; infer_fn() returns None then instead."""
+    infer = face_recog._models.infer_fn()
+    if infer is None:
+        raise RuntimeError("face models did not load")
+    infer(blank)
+
+
 def _warm_ram_plus():
     """Load RAM++ at startup with one blank frame, so the first event doesn't pay for it. Live
     2026-11-09: 1 min 41 s from CoreML's cache, inside the first tagged event after a restart."""
     try:
         m0 = _footprint_mb()  # with the tagger: YOLO's session is small next to RAM++
+        t0 = time.monotonic()
         tagger = _get_tagger()
+        if tagger:
+            _warm_result("detector", "ok", time.monotonic() - t0)
+        elif _ram_model_set(os.environ):
+            # _get_tagger logs why; the web UI only needs that it failed.
+            _warm_result("detector", "failed", error="did not load (see the key's log)")
         if tagger and tagger.plus:
             import numpy as np
+            _warm_result("RAM++", "loading")
             t0 = time.monotonic()
             tagger.plus.tags(np.zeros((tagger.plus.SIZE, tagger.plus.SIZE, 3), np.uint8))
             log.info("RAM++ warm-up took %.0f s%s", time.monotonic() - t0, _mem_note(m0))
+            _warm_result("RAM++", "ok", time.monotonic() - t0)
     except Exception as e:  # noqa: BLE001 -- the first event will load it or report it
         log.warning("RAM++ warm-up failed: %r", e)
+        _warm_result("RAM++", "failed", error=repr(e))
 
 
 def _get_tagger():
-    """The RAM tagger for DIYKEY_RAM_MODEL, loaded once; None when unset or broken."""
+    """The RAM tagger for DIYKEY_RAM_MODEL, loaded once; None when unset, off or broken."""
     global _tagger, _tagger_warned
-    path = os.environ.get("DIYKEY_RAM_MODEL")
+    path = config.model_path("DIYKEY_RAM_MODEL", what="RAM tagging")
     if not path:
+        if (os.environ.get("DIYKEY_RAM_MODEL") or "").strip():
+            return None  # set to 0/off on purpose; model_path logged it
         # Say it once: without a model recognizeKeyFrames has no RAM result to send,
         # which otherwise looks like successful processing in the log.
         with _tagger_lock:
@@ -1534,6 +1678,10 @@ def _get_tagger():
                 log.warning("RAM tagger for %s failed to load: %r", path, e)
                 _tagger = False
         return _tagger or None
+
+
+# The last recognizeKeyFrames tasks' stage times, for the web UI.
+_recognize_stages = runtime_snapshot.StageWindow("recognizeKeyFrames")
 
 
 class _StageTimer:
@@ -1568,6 +1716,7 @@ def _handle_recognize(console_host, mac_nosep, body, fetch=None):
         ok = False
         raise
     finally:
+        _recognize_stages.add(timer.stages, getattr(_task_ctx, "wait_ms", 0), timer.total_ms())
         objects = sorted({str(t).lower() for key in ("roiMeta", "thumbnailMeta")
                           for t in (e["roi"].get("objectType") or
                                     (e["roi"].get("attributes") or {}).get("objectType")
@@ -2032,7 +2181,8 @@ def _post_vlm_description(console_host, mac_nosep, body, frames, scene=None):
     camera_id, event_id = body.get("camera"), body.get("event")
     img, context = _vlm_event_subject(body, frames)
     if img is not None:
-        text = vlm_describe.describe(img, context=context, crop_top=False)
+        text = vlm_describe.describe(img, context=context, crop_top=False,
+                                     camera=camera_id)
     else:
         path = _vlm_frame(body, frames)
         img = cv2.imread(path) if path else None
@@ -2040,7 +2190,7 @@ def _post_vlm_description(console_host, mac_nosep, body, frames, scene=None):
             log.info("event %s: postVLM but no frame to describe", event_id)
             return
         context = scene_memory.ignore_context(scene)
-        text = vlm_describe.describe(img, context=context) if context else vlm_describe.describe(img)
+        text = vlm_describe.describe(img, context=context or None, camera=camera_id)
     if not text:
         log.info("event %s: postVLM but no description", event_id)
         return
@@ -2204,7 +2354,7 @@ def _clear_describe_prompts():
         pass
 
 
-def _attribute_labels(tagger, img, main_object=None, box=None, deadline=None):
+def _attribute_labels(tagger, img, main_object=None, box=None, deadline=None, camera=None):
     """VLM key:value labels for the session's main object with Protect's prompt for its type,
     or [] (off, no prompt, nothing detected, VLM failure, too little time left).
 
@@ -2240,7 +2390,7 @@ def _attribute_labels(tagger, img, main_object=None, box=None, deadline=None):
     x1, y1 = min(w, int(x + bw + mx)), min(h, int(y + bh + my))
     if x1 - x0 < 8 or y1 - y0 < 8:
         return []
-    kwargs = {"kind": fam}
+    kwargs = {"kind": fam, "camera": camera}
     if deadline is not None:
         left = deadline - time.monotonic()
         if left < DESCRIBE_MIN_CALL_S:
@@ -2502,7 +2652,8 @@ def _handle_describe(console_host, mac_nosep, task_body, version=None, received=
                             payload.get("event"), left)
             else:
                 text = vlm_describe.describe(img, timeout=min(vlm_describe.summary_timeout(),
-                                                              left))
+                                                              left),
+                                             camera=payload.get("camera"))
                 reason = "no description"
         if not text:
             body["failed"] = _describe_failed(payload, reason)
@@ -2512,7 +2663,8 @@ def _handle_describe(console_host, mac_nosep, task_body, version=None, received=
             try:
                 labels = _merge_describe_labels(
                     _describe_labels(img, main, box),
-                    _attribute_labels(_get_tagger(), img, main, box, deadline=deadline), main)
+                    _attribute_labels(_get_tagger(), img, main, box, deadline=deadline,
+                                      camera=payload.get("camera")), main)
             except Exception as e:  # noqa: BLE001 -- the description still goes out
                 log.warning("describe %s: labels failed: %r", payload.get("event"), e)
                 labels = None
@@ -2737,7 +2889,7 @@ def _summarize_clip(console_host, mac_nosep, payload):
     clip_fetch.prune(clips_dir)
     if img is None:
         return None, "no frame at the timestamp"
-    text = vlm_describe.describe(img)
+    text = vlm_describe.describe(img, camera=payload.get("cameraId"))
     return (text, None) if text else (None, "no description")
 
 
@@ -3088,7 +3240,7 @@ def advanced_alarm_gaps(env=None):
     missing = []
     if not clip_embed.enabled(env):
         missing.append("DIYKEY_CLIP=1")
-    if not (env.get("DIYKEY_RAM_MODEL") or "").strip():
+    if not config.model_path("DIYKEY_RAM_MODEL", env, what="RAM tagging"):
         missing.append("DIYKEY_RAM_MODEL")
     if not (env.get("DIYKEY_RAM_TAGS") or "").strip():
         missing.append("DIYKEY_RAM_TAGS")
@@ -3130,6 +3282,8 @@ def main():
     ADOPT_STATE_FILE, CERT_PATH, KEY_PATH = (
         paths["adopt_state"], paths["cert"], paths["key"])
     clip_embed.CACHE_DIR = os.path.join(STATE_DIR, "openvino-cache")
+    ov_session.CACHE_DIR = clip_embed.CACHE_DIR
+    cloud_vision.STATE_DIR = STATE_DIR
     package_detect.set_state_dir(STATE_DIR)
 
     device_info = {

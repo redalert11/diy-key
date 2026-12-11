@@ -76,7 +76,7 @@ restart           touch to restart DIY-Key
 | `DIYKEY_IFACE`, `DIYKEY_MAC`, `DIYKEY_DEVICE_ID`, `DIYKEY_HOSTNAME` | Identity (required except hostname). A `DIYKEY_GUID` line is ignored: Protect looks up the AI Key's guid itself |
 | `DIYKEY_BIND_IP` | The instance's own address: listeners, outbound ucp4 and nl-search, PostgreSQL |
 | `DIYKEY_CONSOLE_HOST` | Console address for the tokenless reconnect. The PostgreSQL access rule follows the adopted console (`adopt_state.json` hosts), so it's only the starting rule |
-| `DIYKEY_RAM_MODEL` | COCO ONNX detector for tags, verification and crops; also advertises Recognize Anything and retroactive processing. Unset = no RAM result |
+| `DIYKEY_RAM_MODEL` | COCO ONNX detector for tags, verification and crops. Unset = no RAM result; `0`/`off` also stops offering Recognize Anything, retroactive processing and reverification to Protect |
 | `DIYKEY_CLIP=1` | CLIP ViT-L/14 embeddings: per-object rows for search, query embeddings |
 | `DIYKEY_CLIP_MODEL` | Directory with the OpenVINO export of the same CLIP (`manifest.json`, `clip-vit-l-14-{image,text}.xml/.bin`, `bpe_simple_vocab_16e6.txt.gz`): runs CLIP without torch and turns it on unless `DIYKEY_CLIP` is off. Needs `requirements-clip-openvino.txt` |
 | `DIYKEY_CLIP_DEVICE` | OpenVINO device for `DIYKEY_CLIP_MODEL`: `CPU` (default) or `GPU` (Intel iGPU, low queue priority; falls back to CPU). `DIYKEY_CLIP_FP16=1` runs the GPU in f16: much faster, with search scores off by less than a point |

@@ -188,6 +188,12 @@ class OnnxBackendTest(unittest.TestCase):
         self.assertEqual(raw, [2.0] * 512)
         self.assertEqual(len(padded), 1024)
 
+    def test_openvino_npu_gets_no_f32_hint(self):
+        ov, seen = _fake_openvino()
+        self._embed({"DIYKEY_REID_DEVICE": "NPU"}, {"openvino": ov, "onnxruntime": None})
+        self.assertEqual((seen["device"], seen["config"]), ("NPU", {}))
+        self.assertEqual(reid_model.where, "OpenVINO NPU f16")
+
     def test_openvino_cpu_capped_threads(self):
         ov, seen = _fake_openvino()
         self._embed({"DIYKEY_REID_DEVICE": "CPU-OV"}, {"openvino": ov, "onnxruntime": None})

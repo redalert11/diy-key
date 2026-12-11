@@ -119,6 +119,34 @@ class TestEnvFile(unittest.TestCase):
         self.assertTrue(values["DIYKEY_CLIP"]["from_env"])
         self.assertEqual(values["DIYKEY_CLIP"]["value"], "0")
 
+    def test_cleared_keys_return_to_the_image_default(self):
+        image = os.path.join(self.tmp.name, "image.env")
+        with open(image, "w") as f:
+            f.write("DIYKEY_CLIP=0\n")
+        envfile.write(self.path, {"DIYKEY_FACE_MIN_PX": "64", "DIYKEY_CLIP": "1"})
+        created = {"DIYKEY_FACE_MIN_PX": "64", "DIYKEY_CLIP": "1", "DIYKEY_LPR_THRESH": "0.7",
+                   "DIYKEY_BIND_IP": "192.0.2.9"}
+        with mock.patch.object(envfile, "IMAGE_ENV", image):
+            self.assertNotIn("DIYKEY_FACE_MIN_PX",
+                             envfile.container_changes(created, self.path))
+            # The last one is only in the container's environment, not in the file.
+            clear = {k: "" for k in ("DIYKEY_FACE_MIN_PX", "DIYKEY_CLIP", "DIYKEY_LPR_THRESH")}
+            changed, _ = envfile.write(self.path, clear, mark_cleared=True)
+            self.assertEqual(sorted(changed), sorted(clear))
+            self.assertEqual(envfile.write(self.path, clear, mark_cleared=True)[0], [])
+            changes = envfile.container_changes(created, self.path)
+            self.assertEqual({k: changes[k] for k in clear}, {
+                "DIYKEY_FACE_MIN_PX": None, "DIYKEY_CLIP": "0", "DIYKEY_LPR_THRESH": None})
+            envfile.write(self.path, {"DIYKEY_LPR_THRESH": "0.6"}, mark_cleared=True)
+            self.assertEqual(envfile.cleared(self.path), {"DIYKEY_FACE_MIN_PX", "DIYKEY_CLIP"})
+            self.assertEqual(envfile.container_changes(created, self.path)["DIYKEY_LPR_THRESH"],
+                             "0.6")
+
+    def test_container_keeps_settings_the_console_does_not_own(self):
+        with open(self.path, "a") as f:
+            f.write("DIYKEY_BIND_IP=192.0.2.1\n")
+        self.assertNotIn("DIYKEY_BIND_IP", envfile.container_changes({}, self.path))
+
 
 if __name__ == "__main__":
     unittest.main()

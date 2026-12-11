@@ -206,8 +206,10 @@ from your own console (`/usr/share/unifi-protect/app/fixtures/ram_tags.csv`, set
 `DIYKEY_RAM_TAGS=/models/ram_tags.csv`), more than half of RAM++'s 4,585 tags get through, and
 RAM++ is worth turning on. The detector's tags (person, car, dog, …) do not depend on the file.
 
-Restart after changing settings: `docker compose restart diykey`. After changing a
-`DIYKEY_WITH_*` setting, rebuild: `docker compose up -d --build`.
+After changing settings, run `docker compose up -d` (with the same `-f` files, if you pass them):
+it recreates `diykey` with them.
+`docker compose restart diykey` keeps the settings the container was created with. After
+changing a `DIYKEY_WITH_*` setting, rebuild: `docker compose up -d --build`.
 
 ## Intel GPU (OpenVINO)
 
@@ -253,8 +255,8 @@ CLIP ViT-L-14 (openai) loaded on OpenVINO GPU.0 (Intel(R) Graphics (iGPU), f32, 
 re-ID: osnet_ain_x1_0_msmt17.onnx on OpenVINO CPU f32
 ```
 
-The override's `DIYKEY_REID_DEVICE` replaces the one in `diykey.env`; to run re-ID elsewhere with
-it (`GPU`, or `CPU` for onnxruntime), set `DIYKEY_REID_DEVICE` in `.env`.
+To run re-ID elsewhere (`GPU`, `NPU`, or `CPU` for onnxruntime), choose it in the web console or
+set `DIYKEY_REID_DEVICE` in `diykey.env`, which wins over the override's value.
 
 CLIP's first start on the GPU compiles for a few seconds; the result is cached in the `state`
 volume (`openvino-cache`, about 1.7 GB), so later starts are quicker. If the GPU cannot be opened, diy-key logs
@@ -264,6 +266,26 @@ failed ...` and runs on the CPU. OpenVINO's telemetry is turned off in the image
 **Fall back to the CPU.** Remove the `COMPOSE_FILE` line (or stop passing `-f compose.igpu.yaml`)
 and run `docker compose up -d`. Without `DIYKEY_ACCEL` the same image runs everything on the CPU,
 so no rebuild is needed.
+
+### Intel NPU
+
+The same image can run the detector and RAM++, person re-ID and package detection on the NPU of
+an Intel Core Ultra. Find Anything stays on the CPU or GPU, because the NPU's lower precision
+changes its picture vectors; session search and the reranker stay there too.
+
+The host kernel must bind the NPU to `intel_vpu`, which creates `/dev/accel/accel0`. It usually
+has the same group as the render node (`stat -c %g /dev/accel/accel0`). Add the override in
+`.env`, then run `docker compose up -d --build`:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.igpu.yaml:compose.npu.yaml
+```
+
+Pick **NPU** under **Runs on** in the web console, or set `DIYKEY_OPENVINO_DEVICE=NPU` (detector
+and RAM++), `DIYKEY_REID_DEVICE=NPU` or `DIYKEY_PACKAGE_DEVICE=NPU`. The first start on the NPU
+prepares each model, over a minute for RAM++; later starts read it from the `state` volume. The
+feature's details in the console say where each model really runs: one the NPU can't take runs on
+the CPU instead.
 
 ## Operations
 
@@ -280,9 +302,11 @@ The console is on port 8091 inside the key's network namespace. It binds loopbac
 is then reachable from the network, like the real device's page. It needs the access token
 (`DIYKEY_WEBUI_TOKEN`, or `/state/webui-token` created on first start).
 
-`compose.yaml` mounts `diykey.env` read-write at `/config/diykey.env`, so Modules writes the same
-file Compose reads. Applying an env change needs the container recreated:
-`docker compose up -d`. Build-time choices (`DIYKEY_WITH_*` in `.env`) still need
+`compose.yaml` mounts `diykey.env` read-write at `/config/diykey.env`, so the console writes the
+same file Compose reads. The key reads it again every time it starts, and restarts itself after a
+change in the console. For the settings the console offers, `diykey.env` wins over `environment:`
+in a compose file. After editing other settings by hand, run `docker compose up -d`. Build-time
+choices (`DIYKEY_WITH_*` in `.env`) still need
 `docker compose up -d --build`. See [`webui.md`](webui.md).
 
 Roll back: remove the AI Key in Protect, then `docker compose down`. `down -v` also deletes the
@@ -365,7 +389,7 @@ keeps to white cars.
 DIYKEY_DEEP_MODE=1
 ```
 
-`docker compose restart diykey`, reload Protect in the browser, and turn on Deep Understanding
+`docker compose up -d`, reload Protect in the browser, and turn on Deep Understanding
 in Protect. Person sessions also get re-ID vectors from the OSNet model in the image. The key's
 log shows one line per session: `describe <ids> pass=...: POST ... -> 200`.
 
@@ -400,7 +424,7 @@ it failed, since Protect gives up on it at 3 minutes anyway.
 To search sessions by their descriptions, add [Deep Analysis search](#deep-analysis-search).
 
 **Turn it off.** Turn Deep Understanding off in Protect, or remove `DIYKEY_DEEP_MODE` and
-restart. Descriptions already written stay.
+`docker compose up -d`. Descriptions already written stay.
 
 ## Speech to text
 
@@ -604,7 +628,7 @@ DIYKEY_PACKAGE_CAMERAS=<camera id>,<camera id>
 ```
 
 Camera ids are Protect's: each event's `timing` line in the key's log shows its `camera=`. Then
-`docker compose restart diykey`. For the alert, add an Alarm Manager rule with the trigger **AI
+`docker compose up -d`. For the alert, add an Alarm Manager rule with the trigger **AI
 Trigger**, the sentence `package`, and the front-door camera as its scope. Protect reads a rule's
 sentence once, when the rule is saved: a rule saved with an older diy-key, which did not know
 the word, has to be saved again.
@@ -645,8 +669,8 @@ package: spot [484, 795, 35, 48] empty at 3 events; forgotten
 The event's `timing` line shows `package=<ms>/<frames>`. What diy-key remembers per camera is in
 the `state` volume, `package_memory/`.
 
-**Turn it off.** Empty `DIYKEY_PACKAGE_CAMERAS` or `DIYKEY_PACKAGE_MODEL` and restart. Package
-detections already sent stay on their events.
+**Turn it off.** Empty `DIYKEY_PACKAGE_CAMERAS` or `DIYKEY_PACKAGE_MODEL` and
+`docker compose up -d`. Package detections already sent stay on their events.
 
 **Licence.** OWLv2's weights are Apache-2.0 (Google); `OWLV2-LICENSE` sits next to the model.
 

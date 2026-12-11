@@ -15,6 +15,7 @@ fw-download/
 docker/diykey.env
 docker/*.secret
 docker/models/
+docker/models-lib/
 docker/pg-ssl/
 
 # Runtime state: identity tokens/certs and instance leases

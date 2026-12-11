@@ -2,6 +2,7 @@
 # Copyright (C) 2026 hutchx86
 """Unit tests for run_all.py's stage wiring (no child processes are started)."""
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,32 @@ class TestStageWiring(unittest.TestCase):
         wss = [c for c in cmds if os.path.basename(c[1]) == "ucp4_client.py"][0]
         mac = wss[wss.index("--mac") + 1].replace(":", "").upper()
         self.assertEqual(mac, run_all.config.UBNT_OUI + "DDEEFF")
+
+    def test_hangup_restarts_in_place_with_the_original_environment(self):
+        env_file = os.path.join(self.d, "diykey.env")
+        with open(env_file, "w") as f:
+            f.write("DIYKEY_FACE_MIN_PX=64\n")
+        seen = {}
+
+        def running(_argv):
+            seen["env"] = os.environ.get("DIYKEY_FACE_MIN_PX")
+            proc = mock.MagicMock(pid=1234)
+            proc.poll.return_value = None
+            return proc
+
+        def hang_up(_seconds):
+            os.kill(os.getpid(), signal.SIGHUP)
+
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        with mock.patch.object(run_all.os, "execve", side_effect=SystemExit) as execve, \
+                self.assertRaises(SystemExit):
+            self._run(["--iface", "eth0"], make_proc=running, sleep=hang_up,
+                      env={"DIYKEY_CONTAINER": "1", "DIYKEY_ENV_FILE": env_file,
+                           "DIYKEY_FACE_MIN_PX": "40"})
+        self.assertEqual(seen["env"], "64")
+        self.assertEqual(execve.call_args.args[2]["DIYKEY_FACE_MIN_PX"], "40")
+        self.assertNotIn("DIYKEY_SUPERVISOR_PID", execve.call_args.args[2])
 
     def test_skip_grpc(self):
         _, cmds = self._run(["--iface", "eth0", "--skip-grpc"])

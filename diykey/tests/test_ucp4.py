@@ -373,10 +373,13 @@ class TestHandleAction(_StateDirTest):
 
     def test_feature_flags_tts_follows_stt(self):
         self.assertEqual(self._flags()["supportTts"], {"enabled": False, "version": "v1"})
+        # Protect 7.4.114 turns a missing supportStt on, so it must be sent even when off.
+        self.assertEqual(self._flags()["supportStt"], {"enabled": False, "version": "v1"})
         self.assertFalse(self._flags(DIYKEY_STT="off")["supportTts"]["enabled"])
         url = "http://127.0.0.1:8001/v3/audio/transcriptions"
-        self.assertTrue(self._flags(DIYKEY_STT="openai", DIYKEY_STT_URL=url)
-                        ["supportTts"]["enabled"])
+        on = self._flags(DIYKEY_STT="openai", DIYKEY_STT_URL=url)
+        self.assertTrue(on["supportTts"]["enabled"])
+        self.assertTrue(on["supportStt"]["enabled"])
 
     def test_feature_flags_tts_needs_a_server_url(self):
         # Accepted without a server, every speechToText task would wait out Protect's timeout.
@@ -887,7 +890,7 @@ class TestDescribePrompts(_StateDirTest):
                                         prompts=self._decoded_prompts(*keys))
             self.assertEqual(labels, ["top:hoodie", "carry:box"], keys)
             self.assertEqual(attrs.call_args.args[1], want, keys)
-            self.assertEqual(attrs.call_args.kwargs, {"kind": "face"})
+            self.assertEqual(attrs.call_args.kwargs, {"kind": "face", "camera": None})
         labels, attrs = self._attrs(person, main="face",
                                     prompts=self._decoded_prompts("vehicle", "animal"))
         self.assertEqual(labels, [])
@@ -920,7 +923,7 @@ class TestDescribePrompts(_StateDirTest):
         self.assertEqual(labels, ["top:hoodie", "carry:box"])
         crop, system, user = attrs.call_args.args
         self.assertEqual((system, user), ("SYS person", "Describe PERSON"))
-        self.assertEqual(attrs.call_args.kwargs, {"kind": "person"})
+        self.assertEqual(attrs.call_args.kwargs, {"kind": "person", "camera": None})
         self.assertEqual(crop.shape[:2], (130, 52))  # 40x100 box + 15 % margin, clipped at 200
 
     def test_vehicle_prompt_without_person(self):
@@ -933,7 +936,7 @@ class TestDescribePrompts(_StateDirTest):
         # A person walking past a vehicle session must not get the person prompt.
         _labels, attrs = self._attrs(self._CAR_AND_PERSON, main="vehicle")
         crop, system, _user = attrs.call_args.args
-        self.assertEqual((system, attrs.call_args.kwargs), ("SYS vehicle", {"kind": "vehicle"}))
+        self.assertEqual((system, attrs.call_args.kwargs), ("SYS vehicle", {"kind": "vehicle", "camera": None}))
         self.assertEqual(crop.shape[:2], (65, 125))  # 100x50 car box + 15 % margin, clipped at 0
         _labels, attrs = self._attrs(self._CAR_AND_PERSON, main="person")
         self.assertEqual(attrs.call_args.args[1], "SYS person")
@@ -1386,6 +1389,17 @@ class TestRecognizeTiming(_RecognizeTest):
         for stage in ("tags=", "face=", "summary="):  # no tagger, no metas, no postVLM here
             self.assertNotIn(stage, line)
 
+    def test_feeds_the_web_ui_stage_window(self):
+        window = ucp4_client.runtime_snapshot.StageWindow("recognizeKeyFrames")
+        ucp4_client._task_ctx.wait_ms = 50
+        self.addCleanup(delattr, ucp4_client._task_ctx, "wait_ms")
+        with mock.patch.object(ucp4_client, "_recognize_stages", window):
+            self._run(self._body())
+        out = window.summary()
+        self.assertEqual(out["count"], 1)
+        self.assertEqual(out["wait_ms"]["last"], 50)
+        self.assertIn("post", [row["name"] for row in out["rows"]])
+
     def test_says_what_kind_of_event_it_was(self):
         roi = {"coord": [1, 2, 3, 4], "objectType": "person", "trackerID": 1}
         face = {"coord": [1, 2, 3, 4], "objectType": "face", "trackerID": 2}
@@ -1561,7 +1575,7 @@ class TestWarmModels(unittest.TestCase):
                 mock.patch.object(c.reid_model, "enabled", return_value=on), \
                 mock.patch.object(c.reid_model, "embed", step("reid")), \
                 mock.patch.object(c.face_recog._models, "infer_fn", return_value=infer), \
-                mock.patch.object(c.face_enhance, "enhance", step("enhance")), \
+                mock.patch.object(c.face_enhance, "warm_up", step("enhance")), \
                 mock.patch.object(c.lpr, "lpr_available", return_value=True), \
                 mock.patch.object(c.lpr, "_alpr_reader", step("lpr")), \
                 mock.patch.object(c, "_warm_ram_plus", step("ram")):
@@ -1957,18 +1971,18 @@ class TestVlmEventContext(_RecognizeTest):
         body["thumbnailMeta"][0]["roi"][0]["coord"] = [1, 2, 0, 0]
         describe = self._summarise(body)
         self.assertEqual(describe.call_args.args[0].shape[:2], (1000, 1000))
-        self.assertEqual(describe.call_args.kwargs, {})
+        self.assertEqual(describe.call_args.kwargs, {"context": None, "camera": "c"})
 
     def test_box_without_a_frame_keeps_the_whole_frame(self):
         body = self._meta()
         body["thumbnailMeta"][0]["ts"] = self.MS + 5
         describe = self._summarise(body)
-        self.assertEqual(describe.call_args.kwargs, {})
+        self.assertEqual(describe.call_args.kwargs, {"context": None, "camera": "c"})
 
     def test_setting_off_keeps_the_whole_frame(self):
         describe = self._summarise(self._meta(), env={"DIYKEY_VLM_EVENT_CONTEXT": "0"})
         self.assertEqual(describe.call_args.args[0].shape[:2], (1000, 1000))
-        self.assertEqual(describe.call_args.kwargs, {})
+        self.assertEqual(describe.call_args.kwargs, {"context": None, "camera": "c"})
 
     def test_whole_frame_fallback_names_what_to_ignore(self):
         scene = ucp4_client.scene_memory.EventScene()

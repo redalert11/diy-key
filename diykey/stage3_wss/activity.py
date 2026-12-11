@@ -112,7 +112,7 @@ def _trim(path):
         pass
 
 
-def _read_events(state_dir):
+def read_events(state_dir):
     events = []
     try:
         with open(_path(state_dir), encoding="utf-8", errors="replace") as f:
@@ -142,7 +142,7 @@ def _parse_at(value):
 def read(state_dir, limit=40, now=None):
     """Return (newest-first events, counters, stage averages) for the web UI."""
     now = now or _now()
-    events = _read_events(state_dir)
+    events = read_events(state_dir)
     counters = {}
     stages = {}
     for event in events:

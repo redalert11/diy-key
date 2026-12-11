@@ -28,6 +28,24 @@ from core import config, fw_release  # noqa: E402
 HERE = _THIS_DIR
 
 
+def _reload_settings():
+    """In a container, take the console's settings from the mounted diykey.env on every start."""
+    sys.path.insert(0, os.path.join(HERE, "stage7_webui"))
+    import envfile
+    import targets
+    path = targets.mounted_env_file(os.environ)
+    if not path:
+        return
+    changes = envfile.container_changes(os.environ, path)
+    for key, value in changes.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    if changes:
+        print(f"Settings from {path}: {', '.join(sorted(changes))}")
+
+
 def _stop_all(procs):
     """Terminate the whole stage group, then kill anything that ignored TERM."""
     for p in procs:
@@ -48,6 +66,11 @@ def _stop_all(procs):
 
 
 def main():
+    started_with = dict(os.environ)
+    _reload_settings()
+    # The web UI signals this process to restart the key; a child that finds another parent
+    # (a stage run by hand) must not.
+    os.environ["DIYKEY_SUPERVISOR_PID"] = str(os.getpid())
     cfg = config.load_config_and_logging(sys.argv[1:])
     ap = argparse.ArgumentParser(description=__doc__)
     config.add_common_flags(ap)
@@ -172,10 +195,19 @@ def main():
     def _on_term(*_):
         raise KeyboardInterrupt
 
+    restart = []
+    signal.signal(signal.SIGHUP, lambda *_: restart.append(True))
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     try:
         while True:
+            if restart:
+                print("Restarting every component with the saved settings")
+                _stop_all(procs + optional)
+                sys.stdout.flush()
+                # Same process, so this works whatever the container's restart policy is.
+                os.execve(sys.executable, [sys.executable, os.path.abspath(__file__),
+                                           *sys.argv[1:]], started_with)
             for p in procs:
                 rc = p.poll()
                 if rc is not None:

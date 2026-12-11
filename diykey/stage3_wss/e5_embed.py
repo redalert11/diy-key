@@ -25,12 +25,12 @@ _model_key = None
 
 
 def model_path(env=None):
-    env = os.environ if env is None else env
-    return os.path.expanduser((env.get("DIYKEY_E5_MODEL") or "").strip())
+    from core import config
+    return config.model_path("DIYKEY_E5_MODEL", env, what="Deep Analysis search (e5)")
 
 
 def enabled(env=None):
-    """On exactly when DIYKEY_E5_MODEL is set."""
+    """On exactly when DIYKEY_E5_MODEL is set (and not 0/off)."""
     return bool(model_path(env))
 
 

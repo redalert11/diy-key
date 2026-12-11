@@ -16,6 +16,11 @@ import time
 import catalog
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+# The image's own DIYKEY_* values (docker/Dockerfile), which a cleared setting returns to.
+IMAGE_ENV = "/opt/diy-key/image.env"
+# Docker keeps a removed key's old value in the container's environment, so clearing one leaves
+# this note for apply_to().
+_CLEARED = re.compile(r"^#\s*([A-Za-z_][A-Za-z0-9_]*) cleared in the web console\s*$")
 _HEADER = ("# DIY-Key settings. The local web UI edits this file; keys it does not know "
            "are kept.\n")
 
@@ -52,6 +57,32 @@ def read(path):
         return {}, ""
     except OSError as e:
         return {}, f"cannot read {path}: {e}"
+
+
+def cleared(path):
+    """Keys the web console cleared and nothing has set since."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return set()
+    values, lines = parse(text)
+    return {m.group(1) for m in map(_CLEARED.match, (line.rstrip("\r\n") for line in lines))
+            if m} - set(values)
+
+
+def container_changes(environ, path):
+    """{key: value, or None to unset}: where a container's environment differs from what
+    diykey.env says now, for the settings the console can change. Docker only reads the file
+    when it creates the container."""
+    values, error = read(path)
+    if error:
+        return {}
+    wanted = {k: v for k, v in values.items() if k in catalog.SETTINGS}
+    defaults = read(IMAGE_ENV)[0]
+    for key in cleared(path) & set(catalog.SETTINGS):
+        wanted[key] = defaults.get(key)
+    return {k: v for k, v in wanted.items() if environ.get(k) != v}
 
 
 def _backup(path):
@@ -130,8 +161,9 @@ def _atomic_write(path, text):
             pass
 
 
-def write(path, updates, allowed=None):
-    """Apply {key: value} to path. Returns (changed keys, backup path).
+def write(path, updates, allowed=None, mark_cleared=False):
+    """Apply {key: value} to path. Returns (changed keys, backup path). `mark_cleared` notes a
+    cleared key in the file, even one only the container's environment sets.
 
     Raises EnvError for an unknown key or an invalid value. A value of None or an
     empty string clears the key (the line is removed when it exists).
@@ -163,13 +195,20 @@ def write(path, updates, allowed=None):
     missing = []
     for key, value in normalized.items():
         prefix = re.compile(r"^\s*(?:export\s+)?" + re.escape(key) + r"\s*=")
+        marks = [index for index, line in enumerate(lines)
+                 if (m := _CLEARED.match(line.rstrip("\r\n"))) and m.group(1) == key]
+        if value != "":
+            for index in reversed(marks):
+                lines.pop(index)
         hits = [index for index, line in enumerate(lines) if prefix.match(line)]
         if value == "":
-            if hits:
-                for index in reversed(hits):
-                    lines.pop(index)
+            for index in reversed(hits):
+                lines.pop(index)
+            if mark_cleared and not marks:
+                lines.append(f"# {key} cleared in the web console\n")
+            if hits or (mark_cleared and not marks):
                 changed.append(key)
-            # clearing an absent key is a no-op, not a change
+            # otherwise clearing an absent key is a no-op, not a change
             continue
         if hits:
             lines[hits[0]] = f"{key}={value}\n"

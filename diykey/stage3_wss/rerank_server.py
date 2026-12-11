@@ -22,6 +22,7 @@ for _p in (_PROJECT_DIR, _THIS_DIR):
         sys.path.insert(0, _p)
 
 import text_onnx  # noqa: E402
+from core import config  # noqa: E402
 
 log = logging.getLogger("diykey.rerank")
 
@@ -44,12 +45,11 @@ _model_key = None
 
 
 def model_path(env=None):
-    env = os.environ if env is None else env
-    return os.path.expanduser((env.get("DIYKEY_RERANK_MODEL") or "").strip())
+    return config.model_path("DIYKEY_RERANK_MODEL", env, what="rerank")
 
 
 def enabled(env=None):
-    """On exactly when DIYKEY_RERANK_MODEL is set."""
+    """On exactly when DIYKEY_RERANK_MODEL is set (and not 0/off)."""
     return bool(model_path(env))
 
 

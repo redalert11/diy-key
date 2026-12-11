@@ -12,7 +12,7 @@ services:
     environment:
       DIYKEY_ACCEL: openvino
       DIYKEY_CLIP_DEVICE: GPU
-      # This wins over diykey.env: another re-ID device (GPU, CPU) goes in .env.
+      # A default: the web console's choice in diykey.env wins over it.
       DIYKEY_REID_DEVICE: ${DIYKEY_REID_DEVICE:-CPU-OV}
     devices:
       - ${DIYKEY_RENDER_DEVICE:-/dev/dri/renderD128}

@@ -101,6 +101,23 @@ class TestSettings(unittest.TestCase):
             _, err = self.save(**kw)
             self.assertNotEqual(err, "", kw)
 
+    def test_interval_fits_a_wait(self):
+        # stop.wait(interval) raises OverflowError past threading.TIMEOUT_MAX.
+        _, err = self.save(interval=10 ** 12)
+        self.assertIn("at most", err)
+        cfg, err = self.save(interval=86400)
+        self.assertEqual(err, "")
+        self.assertEqual(cfg["interval"], 86400)
+
+    def test_env_interval_fits_a_wait(self):
+        with mock.patch.dict(os.environ, {
+                "DIY_ORCHESTRATOR_ENDPOINT": "https://orch.example/api/v1/report",
+                "DIY_ORCHESTRATOR_KEY": "diyo_env",
+                "DIY_ORCHESTRATOR_INTERVAL": str(10 ** 12)}):
+            cfg, err = settings.load(self.d)
+        self.assertIsNone(cfg)
+        self.assertIn("at most", err)
+
     def test_missing_ca_is_rejected(self):
         _, err = self.save(ca="/does/not/exist/ca.pem")
         self.assertIn("CA bundle", err)

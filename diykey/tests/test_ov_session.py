@@ -201,6 +201,20 @@ class SessionSwitchTest(unittest.TestCase):
         ov.core.compile_model.assert_called_once_with(ov.core.model, "CPU", {})
         self.assertEqual(s.get_providers(), ["OpenVINO:CPU"])
 
+    def test_npu_names_its_device_in_a_plain_string(self):
+        os.environ.update(DIYKEY_ACCEL="openvino", DIYKEY_OPENVINO_DEVICE="NPU")
+        for cache, config in ((None, {}), ("/state/cache", {"CACHE_DIR": "/state/cache"})):
+            ov = fake_openvino(devices=["CPU", "NPU"])
+            compiled = Compiled(ov.core.model, "NPU", [np.zeros((1, 2, 3), np.float32)])
+            compiled.get_property = {"EXECUTION_DEVICES": "NPU",
+                                     "INFERENCE_PRECISION_HINT": "f16"}.get
+            ov.core.compile_model.side_effect = lambda m, dev, cfg, c=compiled: c
+            with mock.patch.object(ov_session, "CACHE_DIR", cache):
+                s, ort_session = self._session(ov)
+            ort_session.assert_not_called()
+            ov.core.compile_model.assert_called_once_with(ov.core.model, "NPU", config)
+            self.assertEqual(s.description, "NPU (Fake NPU, f16)")
+
 
 class AdapterTest(unittest.TestCase):
     def test_onnxruntime_calls_ram_tagger_makes(self):

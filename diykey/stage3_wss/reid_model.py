@@ -7,7 +7,7 @@ NVIDIA hardware. This is the published OSNet-AIN network (Zhou et al., MIT), sam
 trained on 256x128 person crops. DIYKEY_REID_MODEL is either the checkpoint from Hugging Face
 kaiyangzhou/osnet (.pth, read weights-only, torch on Apple's GPU or the CPU) or its ONNX export
 from scripts/model_export/export_osnet.py (.onnx, no torch): onnxruntime on the CPU, or OpenVINO
-with DIYKEY_REID_DEVICE=GPU (Intel GPU) or CPU-OV, falling back to onnxruntime.
+with DIYKEY_REID_DEVICE=GPU (Intel GPU), NPU or CPU-OV, falling back to onnxruntime.
 
 Protect compares these two ways, so the vectors must be raw, not unit length:
   * tap-to-find (M/909595 reidentifySearch) keeps '"reidEmbedding" <-> :embedding' L2 distance
@@ -35,11 +35,17 @@ _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 _lock = threading.Lock()
 _loaded = None  # run(x) once loaded; False after a failed load
+where = ""  # what the loaded model runs on, for the web UI
 _CPU_THREADS = 8  # the default of one thread per core collapses when the CPU is shared
 
 
+def model_path():
+    from core import config
+    return config.model_path("DIYKEY_REID_MODEL", what="person re-ID")
+
+
 def enabled():
-    return bool(os.environ.get("DIYKEY_REID_MODEL", "").strip())
+    return bool(model_path())
 
 
 def _build():
@@ -196,18 +202,22 @@ def _ort_runner(path, threads):
 
 def _openvino_runner(path, device, threads):
     import openvino as ov
+    import ov_session  # here: the model exporter copies this file alone
     core = ov.Core()
     model = core.read_model(path)
     model.reshape([1, 3, _SIZE[1], _SIZE[0]])
     # The GPU defaults to f16, which moves vectors by up to 0.5 (L2) against 1e-4 in f32.
-    config = {"INFERENCE_PRECISION_HINT": "f32"}
+    # The NPU has no f32, but its f16 vectors stay within 1e-4 (cosine) of the CPU's.
+    npu = device.startswith("NPU")
+    config = ov_session.npu_config() if npu else {"INFERENCE_PRECISION_HINT": "f32"}
     if device == "CPU":
         config["INFERENCE_NUM_THREADS"] = threads
     elif device.startswith("GPU"):
         # LOW lets a shared iGPU run the NVR detector first: its detections create the events.
         config.update(GPU_QUEUE_PRIORITY="LOW", GPU_QUEUE_THROTTLE="LOW")
     request = core.compile_model(model, device, config).create_infer_request()
-    return (lambda x: request.infer({0: x})[0].copy()), f"OpenVINO {device} f32"
+    return (lambda x: request.infer({0: x})[0].copy()), \
+        f"OpenVINO {device} {'f16' if npu else 'f32'}"
 
 
 def _onnx_runner(path):
@@ -223,8 +233,8 @@ def _onnx_runner(path):
 
 
 def _load():
-    global _loaded, _loaded_key
-    path = os.path.expanduser(os.environ.get("DIYKEY_REID_MODEL", "").strip())
+    global _loaded, _loaded_key, where
+    path = model_path()
     key = (path, os.path.getmtime(path) if os.path.exists(path) else None)
     with _load_lock:
         if _loaded is False and _loaded_key != key:

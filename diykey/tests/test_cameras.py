@@ -1,16 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """cameras: the console's camera list and the names the user gives."""
 import os
-import sys
 import tempfile
 import unittest
 
-_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-for _p in ("", "stage3_wss", "stage7_webui"):
-    sys.path.insert(0, os.path.join(_ROOT, _p))
 
-import activity  # noqa: E402
-import cameras  # noqa: E402
+from diykey.host import activity
+from diykey.webui import cameras
 
 
 class CamerasTest(unittest.TestCase):

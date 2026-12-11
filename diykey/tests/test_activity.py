@@ -2,18 +2,12 @@
 # Copyright (C) 2026 hutchx86
 """Unit tests for the bounded task activity log."""
 import os
-import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for _path in (_ROOT, os.path.join(_ROOT, "stage3_wss")):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
 
-import activity  # noqa: E402
+from diykey.host import activity
 
 
 class TestActivity(unittest.TestCase):

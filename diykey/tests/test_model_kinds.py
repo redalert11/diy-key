@@ -3,21 +3,14 @@
 import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for _path in (_HERE, _ROOT, os.path.join(_ROOT, "stage3_wss"),
-              os.path.join(_ROOT, "stage7_webui")):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
 
-import catalog  # noqa: E402
-import model_kinds  # noqa: E402
-import tiny_onnx  # noqa: E402
-from tiny_onnx import INT64, UINT8  # noqa: E402
+from diykey.core import env_schema
+from diykey.library import model_kinds
+from diykey.tests import tiny_onnx
+from diykey.tests.tiny_onnx import INT64, UINT8
 
 HAS_ORT = importlib.util.find_spec("onnxruntime") is not None
 HAS_TOKENIZERS = importlib.util.find_spec("tokenizers") is not None
@@ -102,7 +95,7 @@ class TestKinds(unittest.TestCase):
         for kind, spec in model_kinds.KINDS.items():
             self.assertIn(kind, model_kinds.CHECKS)
             for key in spec["settings"]:
-                self.assertIn(key, catalog.SETTINGS, key)
+                self.assertIn(key, env_schema.SETTINGS, key)
                 self.assertEqual(model_kinds.kind_for_setting(key), kind)
         self.assertEqual(model_kinds.kind_for_setting("DIYKEY_RAM_MODEL"), "coco-detector")
         self.assertEqual(model_kinds.kind_for_setting("DIYKEY_FACE_MODELS"), "face-pair")
@@ -110,14 +103,14 @@ class TestKinds(unittest.TestCase):
 
     def test_clip_steps_match_the_loader(self):
         try:
-            import clip_embed
+            from diykey.ai import clip_embed
         except ImportError as e:
             self.skipTest(f"clip_embed not importable: {e}")
         self.assertEqual(model_kinds.CLIP_IMAGE_STEPS, clip_embed.OV_IMAGE_STEPS)
         self.assertEqual(model_kinds.CLIP_DIM, clip_embed.DIM)
 
     def test_face_names_match_the_loader(self):
-        self.assertEqual((model_kinds.YUNET_FILE, model_kinds.SFACE_FILE), catalog.FACE_FILES)
+        self.assertEqual((model_kinds.YUNET_FILE, model_kinds.SFACE_FILE), env_schema.FACE_FILES)
 
     def test_unknown_kind_and_missing_path(self):
         with self.assertRaisesRegex(model_kinds.CheckError, "unknown model kind"):

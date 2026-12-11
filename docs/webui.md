@@ -5,6 +5,11 @@ Each instance runs a management console. It shows what the key is doing,
 edits `diykey.env`, manages models, and applies settings on Linux, macOS and
 Docker. Open it at `http://<host>:8091/` (see [Access](#access)).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/web-console-features-dark.png">
+  <img src="images/web-console-features-light.png" width="860" alt="The Features page: each feature with its switch, model and CPU, GPU or NPU choice">
+</picture>
+
 The page has four screens: **Overview**, **Activity**, **Features** and
 **System**. It follows the browser's light or dark setting until you pick one
 with the **Auto** button in the header (Auto, Light, Dark); this browser keeps
@@ -31,8 +36,8 @@ these leaves it out of the header, and a phone shows only what's wrong.
 ## Activity
 
 - **Tasks**: the newest tasks, newest first, with filters for Object tags,
-  Verification, AI Summary, Faces, Find Anything, Speech to text, Models
-  (conversions, uploads, deletes) and Failed. A filter searches every task the
+  AI Summary, Faces, Find Anything, Speech to text, Models (conversions,
+  uploads, deletes) and Failed. A filter searches every task the
   key has kept, not only the newest.
 
 Empty counters mean no task has been recorded, not zero traffic on Protect's
@@ -42,8 +47,7 @@ side.
 
 One row per feature, with everything you can change on it:
 
-- **The switch** turns it on or off. Second Stage Verification has no row of its
-  own: it runs with Object tags, and its settings are there. Deep Analysis search
+- **The switch** turns it on or off. Deep Analysis search
   covers Session search and the Reranker, which only work as a pair.
 - **The model list** shows the models the key has for that feature. Pick one to
   use it.
@@ -166,7 +170,7 @@ them in the file yourself.
 |---|---|---|
 | Linux systemd | `<state-dir>/diykey.env` (the unit's `EnvironmentFile`) | `systemctl restart <unit>` |
 | macOS launchd | `~/.diy-key/<instance>/diykey.env` | touches `~/.diy-key/<instance>/restart`; the wrapper reloads |
-| Docker | `/config/diykey.env`, mounted from `docker/diykey.env` | the key restarts inside its container and reads the file again |
+| Docker | `/config/diykey.env`, mounted from `deploy/docker/diykey.env` | the key restarts inside its container and reads the file again |
 | Standalone | `<state-dir>/diykey.env` | restart the process |
 
 The env writer preserves comments and keys it does not know, keeps one copy of
@@ -208,6 +212,8 @@ The address is checked when you leave its field, with one HTTP request. A 401,
 - `DIYKEY_WEBUI_HOSTS` lists extra `Host` names. IP literals and `localhost`
   always work; other names get 421 to block DNS rebinding.
 - `DIYKEY_WEBUI=0` disables the console.
+
+The console's other settings are in [settings.md](settings.md#web-console).
 
 The token in the page that guards writes changes each time the key starts. The
 page fetches the new one by itself; a script has to read it from `/` again.

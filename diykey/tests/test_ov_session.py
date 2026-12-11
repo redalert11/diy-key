@@ -11,13 +11,9 @@ from unittest import mock
 
 import numpy as np
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for p in (_ROOT, os.path.join(_ROOT, "stage3_wss")):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
-import ov_session  # noqa: E402
-import ram_tagger  # noqa: E402
+from diykey.ai import ov_session
+from diykey.ai import ram_tagger
 
 
 class Dim:

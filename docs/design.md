@@ -1,8 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Web console design guide
 
-How the web console (`diykey/stage7_webui/webui.html`) should look and behave. Read this
-before changing the page, and run the checklist at the end before calling a change done.
+How the web console should look and behave. The page is `diykey/webui/webui.html`, with its
+styles in `webui.css` and its code in `js/`, one ES module per part of the page (`main.js` loads
+the rest; `overview.js`, `activity.js`, `board.js`, `system.js`, ...). Read this before changing
+the page, and run the checklist at the end before calling a change done.
 
 The short version: **quiet, flat, one thing per job.** Lines and spacing separate content, not
 boxes. Colour means state, not decoration.
@@ -62,11 +64,12 @@ The dark `--muted #91908a`, `--accent #6199c8` and `--bad #de6f64` meet that on 
 surface and its `-soft` tint; `--faint` is never used for readable text.
 
 Fonts (Geist, Geist Mono, IBM Plex Sans, IBM Plex Mono; SIL Open Font License) are bundled in
-`diykey/stage7_webui/fonts/` and served by the key at `/fonts/`. Never load fonts or anything
+`diykey/webui/fonts/` and served by the key at `/fonts/`. Never load fonts or anything
 else from the internet: the key runs on the LAN.
 
-The mode is set on `<html data-mode>` by a small inline script in `<head>` before the first
-paint, so the page never flashes the wrong theme.
+The mode is set on `<html data-mode>` by `webui-mode.js`, loaded in `<head>` before the first
+paint, so the page never flashes the wrong theme. The page has no inline script: the key's
+Content-Security-Policy allows only scripts it serves.
 
 ---
 

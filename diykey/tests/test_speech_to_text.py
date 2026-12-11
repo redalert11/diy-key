@@ -1,25 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for stage3_wss/speech_to_text.py against a fake transcription server."""
+"""Tests for ai/speech_to_text.py against a fake transcription server."""
 import email.parser
 import http.server
 import io
 import json
 import os
 import shutil
-import sys
 import tempfile
 import threading
 import unittest
 import wave
 from unittest import mock
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.dirname(_HERE)
-for p in (_ROOT, os.path.join(_ROOT, "stage3_wss")):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
-import speech_to_text as stt  # noqa: E402
+from diykey.ai import speech_to_text as stt
 
 
 def _wav(path, samples):

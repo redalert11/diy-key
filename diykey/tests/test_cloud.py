@@ -5,7 +5,6 @@ import base64
 import json
 import os
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -16,14 +15,11 @@ from urllib import parse as urlparse
 
 import numpy as np
 
-_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-for _p in ("", "stage3_wss", "stage6_orchestrator", "stage7_webui"):
-    sys.path.insert(0, os.path.join(_ROOT, _p))
 
-import chatgpt_auth  # noqa: E402
-import cloud_config  # noqa: E402
-import cloud_vision  # noqa: E402
-import vlm_describe  # noqa: E402
+from diykey.ai.cloud import chatgpt_auth
+from diykey.ai.cloud import consent
+from diykey.ai.cloud import vision
+from diykey.ai import vlm_describe
 
 try:
     import anthropic  # noqa: F401
@@ -77,26 +73,26 @@ class CloudCase(unittest.TestCase):
         self.d = tmp.name
         self.server = Server(self)
         for target, name, value in (
-                (cloud_vision, "STATE_DIR", self.d), (cloud_vision, "CLAUDE_URL", self.server.url),
-                (cloud_vision, "OPENAI_URL", self.server.url + "/v1"),
-                (cloud_vision, "_pause", {"until": 0.0, "key": None}),
-                (cloud_vision, "_no_effort", set())):
+                (vision, "STATE_DIR", self.d), (vision, "CLAUDE_URL", self.server.url),
+                (vision, "OPENAI_URL", self.server.url + "/v1"),
+                (vision, "_pause", {"until": 0.0, "key": None}),
+                (vision, "_no_effort", set())):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
 
     def allow(self, service, *cameras, **fields):
-        cloud_config.update(self.d, {"service": service, service: {
+        consent.update(self.d, {"service": service, service: {
             "api_key": "k-secret", "cameras": list(cameras), **fields}})
 
     def ask(self, camera="cam1", seconds=5):
-        return cloud_vision.ask(FRAME, "SYS", "PROMPT", camera, seconds)
+        return vision.ask(FRAME, "SYS", "PROMPT", camera, seconds)
 
 
 class PermissionTest(CloudCase):
     def test_nothing_leaves_without_permission(self):
         self.assertIsNone(self.ask())
-        cloud_config.update(self.d, {"service": "other", "other": {
+        consent.update(self.d, {"service": "other", "other": {
             "url": self.server.url, "model": "m"}})
         for camera in ("cam1", "", None):
             self.assertIsNone(self.ask(camera))
@@ -106,25 +102,25 @@ class PermissionTest(CloudCase):
 
     def test_permission_stays_with_one_service(self):
         self.allow("claude", "cam1")
-        cloud_config.update(self.d, {"service": "chatgpt"})
-        self.assertEqual(cloud_vision.ready("cam1"), "")
-        cloud_config.update(self.d, {"service": "claude"})
-        self.assertEqual(cloud_vision.ready("cam1"), "claude")
+        consent.update(self.d, {"service": "chatgpt"})
+        self.assertEqual(vision.ready("cam1"), "")
+        consent.update(self.d, {"service": "claude"})
+        self.assertEqual(vision.ready("cam1"), "claude")
 
     def test_a_new_address_starts_without_cameras_or_key(self):
         self.allow("other", "cam1", url="https://a.example/v1", model="m")
-        cloud_config.update(self.d, {"other": {"url": "https://b.example/v1"}})
-        row = cloud_config.load(self.d)["other"]
+        consent.update(self.d, {"other": {"url": "https://b.example/v1"}})
+        row = consent.load(self.d)["other"]
         self.assertEqual((row["cameras"], row["api_key"]), ([], ""))
 
     def test_damaged_file_allows_nothing(self):
         self.allow("claude", "cam1")
-        path = os.path.join(self.d, cloud_config.FILE_NAME)
+        path = os.path.join(self.d, consent.FILE_NAME)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         for text in ("{", "[]", '{"service": "claude", "claude": {"cameras": "cam1"}}'):
             with open(path, "w") as f:
                 f.write(text)
-            self.assertEqual(cloud_vision.ready("cam1"), "", text)
+            self.assertEqual(vision.ready("cam1"), "", text)
 
     def test_addresses(self):
         for url, want in (("https://x.example", "https://x.example/v1/chat/completions"),
@@ -132,22 +128,22 @@ class PermissionTest(CloudCase):
                            "https://x.example/v1beta/openai/chat/completions"),
                           ("http://192.168.1.5:11434/v1/chat/completions",
                            "http://192.168.1.5:11434/v1/chat/completions")):
-            self.assertEqual(cloud_config.chat_url(url), want)
+            self.assertEqual(consent.chat_url(url), want)
         for url in ("http://x.example/v1", "ftp://x", "x.example", "https://u:p@x.example", ""):
             with self.assertRaises(ValueError, msg=url):
-                cloud_config.chat_url(url)
+                consent.chat_url(url)
 
     def test_bad_changes_are_refused_whole(self):
         for change in ({"service": "x"}, {"daily_max": 0}, {"daily_max": True}, {"nope": 1},
                        {"claude": {"cameras": ["../x"]}}, {"claude": {"url": "https://x"}},
                        {"claude": {"api_key": "a\nb"}}, []):
             with self.assertRaises(ValueError, msg=change):
-                cloud_config.update(self.d, change)
+                consent.update(self.d, change)
         self.assertEqual(os.listdir(self.d), [])
 
     def test_public_view_has_no_key(self):
         self.allow("claude", "cam1")
-        view = cloud_config.public(cloud_config.load(self.d))
+        view = consent.public(consent.load(self.d))
         self.assertNotIn("k-secret", json.dumps(view))
         self.assertTrue(view["claude"]["key_set"])
 
@@ -179,7 +175,7 @@ class ServiceTest(CloudCase):
         self.assertEqual(cv2.imdecode(jpeg, 1).shape, (576, 1024, 3))
         self.server.reply = lambda *a: (200, dict(answer, stop_reason="refusal", content=[]))
         self.assertIsNone(self.ask())
-        self.assertIn("declined", cloud_vision.status(self.d)["last_error"])
+        self.assertIn("declined", vision.status(self.d)["last_error"])
 
     @unittest.skipUnless(HAS_ANTHROPIC, "anthropic is not installed")
     def test_claude_model_without_effort(self):
@@ -212,7 +208,7 @@ class ServiceTest(CloudCase):
                 "type": "response.failed", "response": {"error": {
                     "code": "subscription_sharing_usage_limit_exceeded"}}}))
         self.assertIsNone(self.ask())
-        self.assertIn("limit", cloud_vision.status(self.d)["last_error"])
+        self.assertIn("limit", vision.status(self.d)["last_error"])
 
     def test_chatgpt_cut_off_is_no_answer(self):
         self.allow("chatgpt", "cam1")
@@ -242,22 +238,22 @@ class ServiceTest(CloudCase):
     def test_failures_pause_the_service_until_settings_change(self):
         self.allow("other", "cam1", url=self.server.url, model="m1")
         for status in (401, 429, 503):
-            cloud_vision._pause.update(until=0.0)
+            vision._pause.update(until=0.0)
             self.server.seen.clear()
             self.server.reply = lambda *a, s=status: (s, {})
             self.assertEqual([self.ask(), self.ask()], [None, None])
             self.assertEqual(len(self.server.seen), 1, status)
         self.server.reply = lambda *a: (200, {"choices": [{"message": {"content": "ok"}}]})
-        cloud_config.update(self.d, {"other": {"api_key": "new"}})
+        consent.update(self.d, {"other": {"api_key": "new"}})
         self.assertEqual(self.ask(), "ok")
 
     def test_daily_limit(self):
         self.allow("other", "cam1", url=self.server.url, model="m1")
-        cloud_config.update(self.d, {"daily_max": 2})
+        consent.update(self.d, {"daily_max": 2})
         self.server.reply = lambda *a: (200, {"choices": [{"message": {"content": "ok"}}]})
         self.assertEqual([self.ask(), self.ask(), self.ask()], ["ok", "ok", None])
         self.assertEqual(len(self.server.seen), 2)
-        with mock.patch.object(cloud_vision, "_today", return_value="2999-01-01"):
+        with mock.patch.object(vision, "_today", return_value="2999-01-01"):
             self.assertEqual(self.ask(), "ok")
 
     def test_models(self):
@@ -265,10 +261,10 @@ class ServiceTest(CloudCase):
         self.server.reply = lambda *a: (200, {"data": [
             {"id": "gpt-6-sol", "created": 3}, {"id": "gpt-6-luna", "created": 2},
             {"id": "gpt-4o-audio-preview", "created": 1}, {"id": "whisper-1"}]})
-        self.assertEqual([m["id"] for m in cloud_vision.models(self.d, "chatgpt")],
+        self.assertEqual([m["id"] for m in vision.models(self.d, "chatgpt")],
                          ["gpt-6-luna", "gpt-6-sol"])
         self.allow("other", url=self.server.url + "/api/v1", model="m")
-        cloud_vision.models(self.d, "other")
+        vision.models(self.d, "other")
         self.assertEqual(self.server.seen[-1][0], "/api/v1/models")
 
 
@@ -308,7 +304,7 @@ class HandOverTest(CloudCase):
     def test_attributes(self):
         good = json.dumps({"description": "x", "labels": ["color:red"]})
         self.server.reply = lambda *a: (200, {"choices": [{"message": {"content": good}}]})
-        want = vlm_describe.parse_attribute_reply(good)
+        want = vlm_describe._parse_attribute_reply(good)[0]
         self.assertEqual(vlm_describe.attributes(FRAME, "s", "u", camera="cam1"), want)
         self.local.assert_not_called()
         self.server.reply = lambda *a: (200, {"choices": [{"message": {"content": "no json"}}]})
@@ -451,17 +447,17 @@ class SignInTest(CloudCase):
 
 class RoutesTest(CloudCase):
     def test_view_and_changes(self):
-        import webui
-        status, out = webui.cloud_post("/api/cloud", {"service": "claude", "claude": {
+        from diykey.webui import cloud_api
+        status, out = cloud_api.cloud_post("/api/cloud", {"service": "claude", "claude": {
             "api_key": "k-secret", "cameras": ["cam1"]}}, self.d)
         self.assertEqual(status, 200)
         self.assertNotIn("k-secret", json.dumps(out))
         self.assertTrue(out["cloud"]["claude"]["connected"])
         self.assertFalse(out["cloud"]["chatgpt"]["connected"])
-        self.assertEqual(webui.cloud_post("/api/cloud", {"service": "x"}, self.d)[0], 400)
-        self.assertEqual(webui.cloud_post("/api/cloud/models", {"service": "chatgpt"},
+        self.assertEqual(cloud_api.cloud_post("/api/cloud", {"service": "x"}, self.d)[0], 400)
+        self.assertEqual(cloud_api.cloud_post("/api/cloud/models", {"service": "chatgpt"},
                                           self.d)[0], 409)
-        self.assertEqual(webui.cloud_post("/api/cloud/x", {}, self.d)[0], 404)
+        self.assertEqual(cloud_api.cloud_post("/api/cloud/x", {}, self.d)[0], 404)
 
 
 if __name__ == "__main__":

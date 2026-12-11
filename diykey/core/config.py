@@ -22,7 +22,8 @@ PROJECT_DIR = os.path.dirname(PACKAGE_DIR)
 DEFAULT_CONFIG_PATH = os.path.join(PROJECT_DIR, "diykey.cfg")
 # Historical location of adopt_state.json/server.crt/server.key; keeping it as
 # the default preserves an already-adopted device's pinned TLS fingerprint.
-DEFAULT_STATE_DIR = os.path.join(PROJECT_DIR, "stage1_http")
+# Before v2 a standalone key kept its state here; core/state.py moves it out of the checkout.
+LEGACY_STATE_DIR = os.path.join(PROJECT_DIR, "stage1_http")
 
 # Real Ubiquiti OUI; a non-Ubiquiti one makes the controller report "Unknown".
 UBNT_OUI = "FCECDA"
@@ -214,10 +215,13 @@ def load_config_and_logging(argv=None):
 
 
 def state_dir_path(state_dir=None):
-    """The directory holding this instance's adopt token and TLS keypair
-    (``--state-dir``, else the historical stage1_http/ path). No side effects:
-    readers must be able to point at a directory that does not exist yet."""
-    return os.path.abspath(state_dir or DEFAULT_STATE_DIR)
+    """The directory holding this instance's adopt token and TLS keypair (``--state-dir``,
+    else the standalone default, core/state.py). No side effects: readers must be able to
+    point at a directory that does not exist yet."""
+    if state_dir:
+        return os.path.abspath(state_dir)
+    from diykey.core import state  # here: state imports this module
+    return os.path.abspath(state.current_default())
 
 
 def resolve_state_dir(state_dir=None):

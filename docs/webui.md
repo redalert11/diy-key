@@ -30,9 +30,10 @@ these leaves it out of the header, and a phone shows only what's wrong.
 
 ## Activity
 
-- **Tasks**: the recent task feed, newest first, with filters for Object tags,
+- **Tasks**: the newest tasks, newest first, with filters for Object tags,
   Verification, AI Summary, Faces, Find Anything, Speech to text, Models
-  (conversions, uploads, deletes) and Failed.
+  (conversions, uploads, deletes) and Failed. A filter searches every task the
+  key has kept, not only the newest.
 
 Empty counters mean no task has been recorded, not zero traffic on Protect's
 side.
@@ -227,6 +228,7 @@ The page uses these; they are also usable from a script with the same headers.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/status` | instance, metrics, modules, services, activity, models, jobs, attention |
+| GET | `/api/activity?caps=faces&failed=1&limit=40` | newest-first tasks of those kinds from the whole task file |
 | GET | `/api/logs?name=core&lines=200` | log tail (`core`, `database`, `vlm`, `stt`); needs `X-UI-Token` |
 | POST | `/api/env` | `{"values": {...}, "restart": false}` |
 | POST | `/api/env/preview` | the same `values`: `{"lines", "effects", "errors"}`; writes nothing |

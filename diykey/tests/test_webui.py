@@ -426,6 +426,19 @@ class TestHTTP(unittest.TestCase):
                          "https://orch.example/api/v1/report")
         self.assertNotIn("diyo_secret", raw.decode())
 
+    def test_activity_filter_reads_the_whole_file(self):
+        for _ in range(20):
+            activity.record(self.d, "summary")
+        activity.record(self.d, "enhanceImage", ok=False)
+        for _ in range(20):
+            activity.record(self.d, "summary")
+        status, raw = self._get("/api/activity?caps=faces&limit=40")
+        self.assertEqual(status, 200)
+        self.assertEqual([e["kind"] for e in json.loads(raw)["events"]], ["enhanceImage"])
+        events = json.loads(self._get("/api/activity?failed=1")[1])["events"]
+        self.assertEqual([e["kind"] for e in events], ["enhanceImage"])
+        self.assertEqual(len(json.loads(self._get("/api/activity?limit=500")[1])["events"]), 41)
+
     def test_fonts_come_from_the_key(self):
         req = request.Request(self.base + "/fonts/Geist.woff2")
         with request.urlopen(req, timeout=5) as r:

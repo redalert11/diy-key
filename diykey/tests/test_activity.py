@@ -38,6 +38,24 @@ class TestActivity(unittest.TestCase):
         mode = os.stat(os.path.join(self.d, activity.FILE_NAME)).st_mode & 0o777
         self.assertEqual(mode, 0o600)
 
+    def test_find_searches_the_whole_file(self):
+        now = datetime.now(timezone.utc)
+        activity.record(self.d, "enhanceImage", at=now - timedelta(minutes=30))
+        for i in range(30):
+            activity.record(self.d, "recognizeKeyFrames", ok=i != 3, at=now)
+        activity.record(self.d, "deleteModel", at=now)
+        faces = activity.find(self.d, caps=["faces"])
+        self.assertEqual([e["kind"] for e in faces], ["enhanceImage"])
+        self.assertEqual([e["kind"] for e in activity.find(self.d, kinds=["deleteModel"])],
+                         ["deleteModel"])
+        failed = activity.find(self.d, failed=True)
+        self.assertEqual(len(failed), 1)
+        self.assertIs(failed[0]["ok"], False)
+        newest = activity.find(self.d, limit=5)
+        self.assertEqual(len(newest), 5)
+        self.assertEqual(newest[0]["kind"], "deleteModel")
+        self.assertEqual(len(activity.find(self.d, limit="junk")), 32)
+
     def test_old_events_count_but_are_not_averaged(self):
         now = datetime.now(timezone.utc)
         activity.record(self.d, "summary", total_ms=10, at=now - timedelta(days=2))

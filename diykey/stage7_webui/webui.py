@@ -628,6 +628,14 @@ def make_handler(state_dir, hostname, device_id, diykey_cfg, page, *, ui_token,
                     return
                 _json(self, 200, body)
                 return
+            if parsed.path == "/api/activity":
+                query = urlparse.parse_qs(parsed.query)
+                words = lambda name: [w for w in (query.get(name) or [""])[0].split(",") if w]
+                events = activity.find(state_dir, caps=words("caps"), kinds=words("kinds"),
+                                       failed=(query.get("failed") or [""])[0] == "1",
+                                       limit=(query.get("limit") or ["40"])[0])
+                _json(self, 200, {"events": events})
+                return
             if parsed.path == "/api/logs":
                 if not self._ui_token_ok():
                     _json(self, 401, {"error": "access token required"})

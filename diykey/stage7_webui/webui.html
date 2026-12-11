@@ -686,7 +686,7 @@ const S = {
   edits: {}, applying: {}, orch: null, preview: null, previewBusy: false,
   left: WAIT, hold: false, saving: false, refused: "", busy: null, result: null, showLines: false,
   token: store.get("diy-ui-token") || "",
-  feedFilter: "all", seenFeed: null,
+  feedFilter: "all", seenFeed: null, feed: null, feedBusy: false,
   open: new Set(), menu: null, own: "", camEdit: null, sel: null, drag: false, pointer: 0, stale: false,
   boardHTML: "", diskHTML: "", sysHTML: "", barSig: "",
   probe: {}, probeLater: null, rowMsg: {}, up: null, gone: {},
@@ -1050,8 +1050,25 @@ function jobFeed(j) {
     state === "done" ? " · added to the library" : state === "failed" ? " · " + (firstLine(j.error) || "failed") : state === "cancelled" ? " · cancelled" : " · waiting for the converter");
   return {at: fin || started, kind: "convertModel", cap: "model", ok: state !== "failed", detail: text, dur};
 }
+// A filter's own list from the whole task file; the status carries only the newest few.
+function feedQuery(f) {
+  if (f === "failed") return "failed=1";
+  if (f === "model") return "kinds=" + MODEL_TASKS.join(",");
+  return "caps=" + Object.keys(FEED_GROUP).filter((c) => FEED_GROUP[c] === f).join(",");
+}
+async function loadFeed() {
+  const f = S.feedFilter;
+  if (f === "all" || S.feedBusy) return;
+  S.feedBusy = true;
+  try {
+    const out = await api("/api/activity?limit=40&" + feedQuery(f), {timeout: 8000});
+    if (S.feedFilter === f) { S.feed = {f, events: arr(out && out.events)}; renderActivity(); }
+  } catch (e) { /* the status list still shows the newest */ }
+  S.feedBusy = false;
+}
 function feedItems() {
-  const ev = arr((st().activity || {}).events).map((e) => ({...e, cap: MODEL_TASKS.includes(e.kind) ? "model" : e.cap}));
+  const own = S.feedFilter !== "all" && S.feed && S.feed.f === S.feedFilter;
+  const ev = arr(own ? S.feed.events : (st().activity || {}).events).map((e) => ({...e, cap: MODEL_TASKS.includes(e.kind) ? "model" : e.cap}));
   const js = jobs().map(jobFeed).filter((x) => x.at);
   return ev.concat(js).sort((a, b) => (when(b.at) || 0) - (when(a.at) || 0));
 }
@@ -1068,9 +1085,10 @@ function markFeedSeen() { S.seenFeed = new Set(feedItems().map((e) => (e.at || "
 function renderActivity() {
   const all = feedItems();
   const list = all.filter((i) => S.feedFilter === "all" || (S.feedFilter === "failed" ? i.ok === false : FEED_GROUP[i.cap] === S.feedFilter));
+  const waiting = S.feedFilter !== "all" && !(S.feed && S.feed.f === S.feedFilter);
   $("#feed").innerHTML = list.slice(0, 40).map(feedLi).join("") ||
-    '<li><span class="t">—</span><span class="task"></span><span class="what faint">' + (all.length ? "No tasks of this kind in the recent list" : "No tasks recorded yet") + '</span><span></span></li>';
-  $("#feed-src").textContent = all.length ? all.length + " recorded" : "";
+    '<li><span class="t">—</span><span class="task"></span><span class="what faint">' + (waiting ? "Looking…" : S.feedFilter !== "all" ? "No tasks of this kind recorded" : "No tasks recorded yet") + '</span><span></span></li>';
+  $("#feed-src").textContent = list.length ? "newest " + Math.min(list.length, 40) : "";
 }
 function renderQueue() {
   const s = st(), c = core();
@@ -2460,6 +2478,7 @@ function flush() { if (S.stale && !pressed()) { S.stale = false; render(); } }
 function takeStatus(s) {
   S.status = isObj(s) ? s : {};
   S.statusError = "";
+  if (S.page === "activity") loadFeed();
   if (Array.isArray(S.status.jobs)) S.jobs = null;
   buildSpecs();
   // An edit that now matches the file (saved from somewhere else) is done.
@@ -2604,8 +2623,10 @@ $("#feed-filter").addEventListener("click", (e) => {
   const b = e.target.closest("[data-f]");
   if (!b) return;
   S.feedFilter = b.dataset.f;
+  S.feed = null;
   for (const x of $$("#feed-filter button")) x.setAttribute("aria-pressed", String(x === b));
   renderActivity();
+  loadFeed();
 });
 
 function orchInput(el) {

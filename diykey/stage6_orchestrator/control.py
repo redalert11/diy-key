@@ -272,7 +272,10 @@ class Runner:
         if not target["env_writable"]:
             return _failed(target["note"])
         try:
-            changed, backup = envfile.write(target["env_file"], values)
+            # As the local console does: in Docker a cleared key must not come back from
+            # the container's environment.
+            changed, backup = envfile.write(target["env_file"], values,
+                                            mark_cleared=target["kind"] == "docker")
         except envfile.EnvError as e:
             return _failed(str(e))
         except OSError as e:

@@ -168,6 +168,27 @@ def read(state_dir, limit=40, now=None):
     return events[-limit:][::-1], counters, averages
 
 
+def find(state_dir, caps=(), kinds=(), failed=False, limit=40):
+    """Newest-first events whose cap or kind is listed (any, when neither is), and with
+    `failed` only failed ones. The status carries only the newest few, so the console's
+    filters ask here to search the whole file."""
+    caps, kinds = set(caps or ()), set(kinds or ())
+    try:
+        limit = max(1, min(int(limit), 200))
+    except (TypeError, ValueError):
+        limit = 40
+    out = []
+    for event in reversed(read_events(state_dir)):
+        if (caps or kinds) and event.get("cap") not in caps and event.get("kind") not in kinds:
+            continue
+        if failed and event.get("ok") is not False:
+            continue
+        out.append(event)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def clear(state_dir):
     try:
         os.remove(_path(state_dir))

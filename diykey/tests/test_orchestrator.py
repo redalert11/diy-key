@@ -549,6 +549,20 @@ class TestSettings(unittest.TestCase):
         with open(os.path.join(self.d, "diykey.env")) as f:
             self.assertIn("DIYKEY_VLM_API_KEY=secret", f.read())
 
+    def test_set_marks_a_cleared_key_in_docker(self):
+        env_file = os.path.join(self.d, "diykey.env")
+        docker = {"kind": "docker", "env_file": env_file, "env_writable": True, "note": ""}
+        posts = []
+        with mock.patch.object(control.targets, "detect", return_value=docker), \
+                mock.patch.object(control.envfile, "write",
+                                  wraps=control.envfile.write) as write:
+            self.runner.handle(
+                {"id": "g9", "action": "settings.set",
+                 "params": {"values": {"DIYKEY_FACE_THRESH": ""}}},
+                self._post(posts))
+        self.assertEqual(posts[0][1], "succeeded")
+        self.assertIs(write.call_args.kwargs["mark_cleared"], True)
+
     def test_set_rejects_an_unknown_key(self):
         posts = []
         self.runner.handle(
